@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
+use crate::ppa::PpaMetrics;
 
 #[derive(Debug, Clone)]
 pub struct RunRecord {
@@ -14,6 +15,8 @@ pub struct RunRecord {
     pub git_commit: String,
     pub project: String,
     pub board: String,
+    pub mode: String,
+    pub hw_verified: bool,
     pub status: String,
     pub bundle_sha256: String,
     pub total_tests: u64,
@@ -22,6 +25,7 @@ pub struct RunRecord {
     pub avg_latency_ms: f64,
     pub max_latency_ms: f64,
     pub temp_c: f64,
+    pub ppa: PpaMetrics,
 }
 
 impl RunRecord {
@@ -32,6 +36,8 @@ impl RunRecord {
             ("git_commit", Json::String(self.git_commit.clone())),
             ("project", Json::String(self.project.clone())),
             ("board", Json::String(self.board.clone())),
+            ("mode", Json::String(self.mode.clone())),
+            ("hw_verified", Json::Bool(self.hw_verified)),
             ("status", Json::String(self.status.clone())),
             ("bundle_sha256", Json::String(self.bundle_sha256.clone())),
             ("total_tests", Json::Number(self.total_tests as f64)),
@@ -40,15 +46,31 @@ impl RunRecord {
             ("avg_latency_ms", Json::Number((self.avg_latency_ms * 1000.0).round() / 1000.0)),
             ("max_latency_ms", Json::Number((self.max_latency_ms * 1000.0).round() / 1000.0)),
             ("temp_c", Json::Number((self.temp_c * 10.0).round() / 10.0)),
+            ("ppa", self.ppa.to_json()),
         ])
     }
 
     pub fn from_json(j: &Json) -> Option<Self> {
+        let mode = j.get("mode").and_then(|v| v.as_str()).unwrap_or("mock").to_string();
+        let hw_verified = j.get("hw_verified").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ppa = match j.get("ppa") {
+            Some(p) => PpaMetrics {
+                wns_ns: p.get("wns_ns").and_then(|v| v.as_f64()),
+                fmax_mhz: p.get("fmax_mhz").and_then(|v| v.as_f64()),
+                lut: p.get("lut").and_then(|v| v.as_u64()),
+                ff: p.get("ff").and_then(|v| v.as_u64()),
+                bram: p.get("bram").and_then(|v| v.as_u64()),
+                dsp: p.get("dsp").and_then(|v| v.as_u64()),
+            },
+            None => PpaMetrics::default(),
+        };
         Some(Self {
             timestamp_utc: j.get("timestamp_utc")?.as_u64()?,
             git_commit: j.get("git_commit")?.as_str()?.into(),
             project: j.get("project")?.as_str()?.into(),
             board: j.get("board")?.as_str()?.into(),
+            mode,
+            hw_verified,
             status: j.get("status")?.as_str()?.into(),
             bundle_sha256: j.get("bundle_sha256")?.as_str()?.into(),
             total_tests: j.get("total_tests")?.as_u64()?,
@@ -57,6 +79,7 @@ impl RunRecord {
             avg_latency_ms: j.get("avg_latency_ms")?.as_f64()?,
             max_latency_ms: j.get("max_latency_ms")?.as_f64()?,
             temp_c: j.get("temp_c").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            ppa,
         })
     }
 }
@@ -138,6 +161,8 @@ mod tests {
             git_commit: "abc1234".into(),
             project: "fault-v".into(),
             board: "pynq-z2".into(),
+            mode: "mock".into(),
+            hw_verified: false,
             status: "PASS".into(),
             bundle_sha256: "00".into(),
             total_tests: 1,
@@ -146,6 +171,7 @@ mod tests {
             avg_latency_ms: lat,
             max_latency_ms: lat,
             temp_c: 48.0,
+            ppa: PpaMetrics::default(),
         }
     }
 
