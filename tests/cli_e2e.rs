@@ -97,5 +97,40 @@ fn bisect_and_report_render_svg_dashboard() {
     assert!(rendered.contains("PYNQ-Z2"));
     assert!(rendered.contains("PYNQ-ZU"));
 
+    // diff Z2 vs ZU (speedup + energy per run)
+    let df = Command::new(bin_path())
+        .args([
+            "diff",
+            "--file", hist.to_str().unwrap(),
+            "--base-board", "z2",
+            "--base", "c1",
+            "--target-board", "zu",
+            "--target", "c3",
+            "--format", "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(df.status.code(), Some(0));
+    let df_out = String::from_utf8(df.stdout).unwrap();
+    assert!(df_out.contains("\"speedup_x\""));
+    assert!(df_out.contains("\"target_energy_mj\""));
+
+    // check CI gate with markdown output
+    let ck = Command::new(bin_path())
+        .args([
+            "check",
+            "--file", hist.to_str().unwrap(),
+            "--board", "z2",
+            "--min-wns-ns", "0.0",
+            "--max-lut", "1300",
+            "--format", "markdown",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ck.status.code(), Some(1));
+    let ck_out = String::from_utf8(ck.stdout).unwrap();
+    assert!(ck_out.contains("wns_ns"));
+    assert!(ck_out.contains("FAIL"));
+
     let _ = fs::remove_dir_all(&dir);
 }

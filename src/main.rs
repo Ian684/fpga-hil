@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use fpga_hil::compare::{self, GateLimits};
 use fpga_hil::config::{default_template, normalize_board, HilConfig};
 use fpga_hil::fuzzer;
 use fpga_hil::history::{self, RunRecord};
@@ -27,6 +28,8 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args[1..]),
         "fuzz-dma" => cmd_fuzz_dma(&args[1..]),
         "bisect" => cmd_bisect(&args[1..]),
+        "diff" => cmd_diff(&args[1..]),
+        "check" => cmd_check(&args[1..]),
         "reset" => cmd_reset(&args[1..]),
         "history" => cmd_history(&args[1..]),
         "report" => cmd_report(&args[1..]),
@@ -41,7 +44,7 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "fpga-hil v0.5.1 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
+        "fpga-hil v0.6.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
 
 Usage:
   fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
@@ -49,7 +52,12 @@ Usage:
   fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--chunk-kb KB]
                     [--sta STA.json] [--util UTIL.json] [--power PWR.json] [--no-history] [--format text|json]
   fpga-hil fuzz-dma [--host HOST:PORT] [--board pynq-z2|pynq-zu] [--cases N] [--timeout-ms MS]
-                    [--ila ILA.json] [--token TOK] [--repro-out repro_dma_hang.py] [--format text|json]
+                    [--all-faults] [--ila ILA.json] [--token TOK] [--repro-out repro_dma_hang.py] [--format text|json]
+  fpga-hil diff     [--file fpga-hil-history.jsonl] [--base COMMIT|INDEX] [--target COMMIT|INDEX]
+                    [--base-board B] [--target-board B] [--threshold-pct 5.0] [--fail-on-regress] [--format text|json|markdown]
+  fpga-hil check    [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--max-latency-ms MS]
+                    [--min-wns-ns NS] [--max-lut N] [--max-bram N] [--max-dsp N] [--max-power-mw MW]
+                    [--max-temp-c C] [--max-energy-mj MJ] [--format text|json|markdown]
   fpga-hil bisect   [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--threshold-pct 5.0] [--format text|json]
   fpga-hil reset    [--host HOST:PORT] [--token TOK] [--timeout-ms MS]
   fpga-hil history  [--file fpga-hil-history.jsonl] [--format text|json]
@@ -60,7 +68,7 @@ Environment:
 
 Exit codes:
   0  PASS / success
-  1  FAIL (test mismatch, DMA fault, regression, or bisect found culprit)
+  1  FAIL (test mismatch, DMA fault, gate/regression failure, or bisect found culprit)
   2  Configuration, I/O, or usage error"
     );
 }
@@ -452,6 +460,7 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
     let token = resolve_token(args);
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
 
+    let all_faults = has_flag(args, "--all-faults");
     let outcome = match fuzzer::run_fuzzer(
         &host,
         &board,
@@ -460,6 +469,7 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
         Duration::from_millis(timeout_ms),
         Some(&repro_out),
         ila_buf.as_deref(),
+        all_faults,
     ) {
         Ok(o) => o,
         Err(e) => { eprintln!("error: {e}"); return 2; }
@@ -472,6 +482,25 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
             "fpga-hil fuzz-dma [{} | {}] — PASS ({}/{} DMA boundary cases passed)",
             host, board, outcome.passed, outcome.total_cases
         );
+    } else if all_faults && !outcome.fault_clusters.is_empty() {
+        println!(
+            "fpga-hil fuzz-dma [{} | {}] — FAIL ({} distinct fault classes across {} failing / {} total cases)",
+            host, board, outcome.fault_clusters.len(), outcome.failures, outcome.total_cases
+        );
+        for c in &outcome.fault_clusters {
+            println!(
+                "  [{}] ({} hits) len={} offset={} burst={} stall={} tlast_gap={} cache_dirty={} reset={}",
+                c.fault_code, c.count, c.minimized.length_bytes, c.minimized.offset_bytes,
+                c.minimized.burst_bytes, c.minimized.stall_cycles, c.minimized.tlast_gap,
+                c.minimized.cache_dirty, c.minimized.reset_between
+            );
+            if let Some(script) = &c.repro_script {
+                println!("    repro: {script}");
+            }
+        }
+        if let Some(ila) = &outcome.ila_correlation {
+            println!("  ila digest  : {}", ila.to_json_compact());
+        }
     } else {
         println!(
             "fpga-hil fuzz-dma [{} | {}] — FAIL ({} failed / {} total)",
@@ -494,6 +523,110 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
         }
     }
     if outcome.failures == 0 { 0 } else { 1 }
+}
+
+fn select_record<'a>(
+    records: &'a [RunRecord],
+    selector: Option<&str>,
+    board_filter: Option<&str>,
+    pick_last: bool,
+) -> Option<&'a RunRecord> {
+    let scoped: Vec<&RunRecord> = records
+        .iter()
+        .filter(|r| board_filter.map(|b| r.board == b).unwrap_or(true))
+        .collect();
+    if scoped.is_empty() {
+        return None;
+    }
+    if let Some(sel) = selector {
+        if let Ok(idx) = sel.parse::<usize>() {
+            return scoped.get(idx).copied();
+        }
+        return scoped.iter().rev().find(|r| r.git_commit == sel).copied();
+    }
+    if pick_last {
+        scoped.last().copied()
+    } else {
+        scoped.first().copied()
+    }
+}
+
+fn cmd_diff(args: &[String]) -> i32 {
+    let path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let threshold = arg_val(args, "--threshold-pct").and_then(|s| s.parse::<f64>().ok()).unwrap_or(5.0);
+    let fail_on_regress = has_flag(args, "--fail-on-regress");
+    let base_sel = arg_val(args, "--base");
+    let target_sel = arg_val(args, "--target");
+    let base_board = match arg_val(args, "--base-board") {
+        Some(raw) => match normalize_board(&raw) { Ok(b) => Some(b), Err(e) => { eprintln!("error: {e}"); return 2; } },
+        None => None,
+    };
+    let target_board = match arg_val(args, "--target-board") {
+        Some(raw) => match normalize_board(&raw) { Ok(b) => Some(b), Err(e) => { eprintln!("error: {e}"); return 2; } },
+        None => None,
+    };
+
+    let records = match history::load(&path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    let Some(base) = select_record(&records, base_sel.as_deref(), base_board.as_deref(), false) else {
+        eprintln!("error: could not resolve --base record in '{}'", path.display());
+        return 2;
+    };
+    let Some(target) = select_record(&records, target_sel.as_deref(), target_board.as_deref(), true) else {
+        eprintln!("error: could not resolve --target record in '{}'", path.display());
+        return 2;
+    };
+    let diff = compare::compute_diff(base, target, threshold);
+    match fmt.as_str() {
+        "json" => println!("{}", diff.to_json().to_json_pretty()),
+        "markdown" => print!("{}", diff.to_markdown()),
+        _ => print!("{}", diff.to_text()),
+    }
+    if fail_on_regress && diff.regressed { 1 } else { 0 }
+}
+
+fn cmd_check(args: &[String]) -> i32 {
+    let path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let board_filter = match arg_val(args, "--board") {
+        Some(raw) => match normalize_board(&raw) { Ok(b) => Some(b), Err(e) => { eprintln!("error: {e}"); return 2; } },
+        None => None,
+    };
+    let limits = GateLimits {
+        max_latency_ms: arg_val(args, "--max-latency-ms").and_then(|s| s.parse().ok()),
+        min_wns_ns: arg_val(args, "--min-wns-ns").and_then(|s| s.parse().ok()),
+        max_lut: arg_val(args, "--max-lut").and_then(|s| s.parse().ok()),
+        max_bram: arg_val(args, "--max-bram").and_then(|s| s.parse().ok()),
+        max_dsp: arg_val(args, "--max-dsp").and_then(|s| s.parse().ok()),
+        max_power_mw: arg_val(args, "--max-power-mw").and_then(|s| s.parse().ok()),
+        max_temp_c: arg_val(args, "--max-temp-c").and_then(|s| s.parse().ok()),
+        max_energy_mj: arg_val(args, "--max-energy-mj").and_then(|s| s.parse().ok()),
+    };
+
+    let records = match history::load(&path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    let Some(latest) = select_record(&records, None, board_filter.as_deref(), true) else {
+        eprintln!("error: no matching run record found in '{}'", path.display());
+        return 2;
+    };
+    let outcomes = compare::evaluate_gates(latest, &limits);
+    let all_pass = outcomes.iter().all(|g| g.passed);
+    match fmt.as_str() {
+        "json" => println!("{}", compare::gates_to_json(latest, &outcomes).to_json_pretty()),
+        "markdown" => print!("{}", compare::gates_to_markdown(latest, &outcomes)),
+        _ => {
+            println!("fpga-hil check [{} | {}] — {}", latest.board, latest.git_commit, if all_pass { "PASS" } else { "FAIL" });
+            for g in &outcomes {
+                println!("  [{}] {:<16} actual={:<12} limit={}", if g.passed { "PASS" } else { "FAIL" }, g.name, g.actual, g.limit);
+            }
+        }
+    }
+    if all_pass { 0 } else { 1 }
 }
 
 fn cmd_bisect(args: &[String]) -> i32 {

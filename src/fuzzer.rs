@@ -46,6 +46,31 @@ impl DmaCase {
 }
 
 #[derive(Debug, Clone)]
+pub struct FaultCluster {
+    pub fault_code: String,
+    pub reason: String,
+    pub count: usize,
+    pub sample: DmaCase,
+    pub minimized: DmaCase,
+    pub repro_script: Option<String>,
+    pub dma_status: Option<Json>,
+}
+
+impl FaultCluster {
+    pub fn to_json(&self) -> Json {
+        json::obj(vec![
+            ("fault_code", Json::String(self.fault_code.clone())),
+            ("reason", Json::String(self.reason.clone())),
+            ("count", Json::Number(self.count as f64)),
+            ("sample", self.sample.to_json()),
+            ("minimized", self.minimized.to_json()),
+            ("repro_script", self.repro_script.as_ref().map(|s| Json::String(s.clone())).unwrap_or(Json::Null)),
+            ("dma_status", self.dma_status.clone().unwrap_or(Json::Null)),
+        ])
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct FuzzOutcome {
     pub board: String,
     pub total_cases: usize,
@@ -57,6 +82,7 @@ pub struct FuzzOutcome {
     pub repro_script: Option<String>,
     pub dma_status: Option<Json>,
     pub ila_correlation: Option<Json>,
+    pub fault_clusters: Vec<FaultCluster>,
 }
 
 impl FuzzOutcome {
@@ -91,6 +117,10 @@ impl FuzzOutcome {
             (
                 "ila_correlation",
                 self.ila_correlation.clone().unwrap_or(Json::Null),
+            ),
+            (
+                "fault_clusters",
+                Json::Array(self.fault_clusters.iter().map(|c| c.to_json()).collect()),
             ),
         ])
     }
@@ -246,6 +276,7 @@ pub fn run_fuzzer(
     timeout: Duration,
     repro_out: Option<&Path>,
     ila_path: Option<&Path>,
+    all_faults: bool,
 ) -> Result<FuzzOutcome, String> {
     let cases = default_cases(board, max_cases);
     let mut passed = 0usize;
@@ -253,31 +284,83 @@ pub fn run_fuzzer(
     let mut first_failure: Option<DmaCase> = None;
     let mut first_reason: Option<String> = None;
     let mut dma_status: Option<Json> = None;
+    let mut groups: Vec<(String, String, usize, DmaCase, Option<Json>)> = Vec::new();
 
     for case in &cases {
         match probe_case(host, case, token, timeout) {
             Ok(()) => passed += 1,
             Err((reason, status)) => {
                 failures += 1;
+                let code = status
+                    .as_ref()
+                    .and_then(|s| s.get("err_decode").and_then(|v| v.as_str()))
+                    .unwrap_or("DMA_FAULT")
+                    .to_string();
                 if first_failure.is_none() {
                     first_failure = Some(case.clone());
-                    first_reason = Some(reason);
-                    dma_status = status;
+                    first_reason = Some(reason.clone());
+                    dma_status = status.clone();
+                }
+                if let Some(entry) = groups.iter_mut().find(|g| g.0 == code) {
+                    entry.2 += 1;
+                } else {
+                    groups.push((code, reason, 1, case.clone(), status));
                 }
             }
         }
     }
 
-    let minimized = first_failure.as_ref().map(|fail| {
-        minimize_case(fail, |cand| probe_case(host, cand, token, timeout).is_err())
-    });
+    let mut fault_clusters = Vec::new();
+    let mut first_repro_path: Option<String> = None;
+    let mut first_minimized: Option<DmaCase> = None;
 
-    let mut repro_script_path: Option<String> = None;
-    if let (Some(min_case), Some(out_path)) = (&minimized, repro_out) {
-        let script = emit_repro_python(host, min_case, first_reason.as_deref().unwrap_or("DMA fault"));
-        fs::write(out_path, script)
-            .map_err(|e| format!("failed to write repro script '{}': {e}", out_path.display()))?;
-        repro_script_path = Some(out_path.display().to_string());
+    for (idx, (code, reason, count, sample, status)) in groups.into_iter().enumerate() {
+        if !all_faults && idx > 0 {
+            continue;
+        }
+        let target_code = code.clone();
+        let min_case = minimize_case(&sample, |cand| {
+            match probe_case(host, cand, token, timeout) {
+                Ok(()) => false,
+                Err((_, st)) => {
+                    let got = st
+                        .as_ref()
+                        .and_then(|s| s.get("err_decode").and_then(|v| v.as_str()))
+                        .unwrap_or("DMA_FAULT");
+                    got == target_code || !all_faults
+                }
+            }
+        });
+
+        let repro_path = if let Some(out_path) = repro_out {
+            let dest = if all_faults {
+                let stem = out_path.file_stem().and_then(|s| s.to_str()).unwrap_or("repro_dma");
+                let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
+                parent.join(format!("{stem}_{}.py", code.to_ascii_lowercase()))
+            } else {
+                out_path.to_path_buf()
+            };
+            let script = emit_repro_python(host, &min_case, &reason);
+            fs::write(&dest, script)
+                .map_err(|e| format!("failed to write repro script '{}': {e}", dest.display()))?;
+            Some(dest.display().to_string())
+        } else {
+            None
+        };
+
+        if idx == 0 {
+            first_minimized = Some(min_case.clone());
+            first_repro_path = repro_path.clone();
+        }
+        fault_clusters.push(FaultCluster {
+            fault_code: code,
+            reason,
+            count,
+            sample,
+            minimized: min_case,
+            repro_script: repro_path,
+            dma_status: status,
+        });
     }
 
     let ila_correlation = match ila_path {
@@ -292,10 +375,11 @@ pub fn run_fuzzer(
         failures,
         first_failure,
         first_reason,
-        minimized,
-        repro_script: repro_script_path,
+        minimized: first_minimized,
+        repro_script: first_repro_path,
         dma_status,
         ila_correlation,
+        fault_clusters,
     })
 }
 

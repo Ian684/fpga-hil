@@ -45,7 +45,9 @@ cargo build --release
 | `fpga-hil init` | Generate a starter `fpga-hil.toml` for `pynq-z2` or `pynq-zu` |
 | `fpga-hil pack` | Hash `.bit`, `.hwh`, inputs, and golden vectors into an immutable SHA-256 bundle manifest |
 | `fpga-hil run` | Chunk-upload artifacts, verify SHA-256, run tests, merge `--sta`/`--util`/`--power`, detect latency regression, append JSONL history |
-| `fpga-hil fuzz-dma` | Run Z2/ZU AXI DMA boundary probes, shrink failing case, attach optional `--ila` digest, emit `repro_dma_hang.py` |
+| `fpga-hil fuzz-dma` | Run Z2/ZU AXI DMA boundary probes (`--all-faults` clusters & shrinks every distinct fault class), attach optional `--ila` digest, emit runnable repro script(s) |
+| `fpga-hil diff` | Compare two runs (or Z2 vs ZU) across latency, speedup, energy/run (`mJ`), temp, `WNS`, `LUT`, and power (`text\|json\|markdown`) |
+| `fpga-hil check` | Evaluate latest run against CI budget gates (`--min-wns-ns`, `--max-lut`, `--max-energy-mj`, etc.) with GitHub Step Summary Markdown output |
 | `fpga-hil bisect` | Binary-search `fpga-hil-history.jsonl` for the first `FAIL`, `WNS < 0`, or latency regression |
 | `fpga-hil reset` | Trigger soft reset / overlay reload on `fpga-hild` |
 | `fpga-hil history` | Print recorded runs across Git commits |
@@ -72,11 +74,18 @@ Swap in `examples/pynq-zu/fpga-hil.toml` with `--board pynq-zu` to exercise the 
 ### Demo: AXI DMA Fuzzer & Minimal Counterexample
 
 ```sh
-python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode cross4k --port 8766
-./target/release/fpga-hil fuzz-dma --host 127.0.0.1:8766 --board pynq-zu --repro-out repro_dma_hang.py
+python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode multi --port 8766
+./target/release/fpga-hil fuzz-dma --host 127.0.0.1:8766 --board pynq-zu --all-faults --repro-out repro_dma.py
 ```
 
-`fpga-hil` isolates the fault, shrinks `len=256, offset=4032` down to **`len=65, offset=4032`** (1 byte past the 4 KiB boundary), and writes a standalone runnable `repro_dma_hang.py`.
+`fpga-hil` clusters and minimizes **every distinct fault class** independently (e.g., `CROSS_4K_BOUNDARY`, `MISSING_TLAST`, `CACHE_COHERENCY`) and writes one standalone runnable repro script per root cause.
+
+### CI Gate & Z2-vs-ZU Diff
+
+```sh
+./target/release/fpga-hil diff  --file fpga-hil-history.jsonl --base-board z2 --target-board zu --format markdown
+./target/release/fpga-hil check --file fpga-hil-history.jsonl --board z2 --min-wns-ns 0.0 --max-lut 1300 --format markdown
+```
 
 ## Documentation & Tests
 

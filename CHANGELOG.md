@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.6.0] — 2026-12-30
+
+### Added
+- `fpga-hil diff`: compares any two runs (including `pynq-z2` vs `pynq-zu`) across latency, speedup ratio, energy per run (`mJ`), temperature, timing (`WNS`/`Fmax`), resources (`LUT`/`FF`/`BRAM`/`DSP`), and power (`mW`), with `text`, `json`, and `markdown` outputs and `--fail-on-regress`.
+- `fpga-hil check`: CI/PR gate engine evaluating budget thresholds (`--max-latency-ms`, `--min-wns-ns`, `--max-lut`, `--max-bram`, `--max-dsp`, `--max-power-mw`, `--max-temp-c`, `--max-energy-mj`) with GitHub Step Summary Markdown output (`--format markdown`).
+- Multi-fault discovery (`fpga-hil fuzz-dma --all-faults`): clusters failures by fault signature (`err_decode`), minimizes **every distinct root cause** independently, and writes one runnable repro script per fault class.
+- `--fault-mode multi` in `agent/fpga_hild.py` combining `cross4k`, `tlast`, and `cache` faults for end-to-end multi-fault testing.
+
 ## [v0.5.1] — 2026-12-30
 
 ### Fixed

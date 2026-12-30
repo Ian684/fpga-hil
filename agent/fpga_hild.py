@@ -277,7 +277,7 @@ class BoardState:
         cache_dirty = bool(req.get("cache_dirty", False))
         crosses_4k = length > 0 and (offset // 4096) != ((offset + length - 1) // 4096)
 
-        if self.fault_mode == "cross4k" and crosses_4k:
+        if self.fault_mode in ("cross4k", "multi") and crosses_4k:
             return 500, {
                 "ok": False,
                 "reason": "AXI DMA S2MM hang: transfer crosses 4KB boundary without split",
@@ -292,7 +292,7 @@ class BoardState:
                 },
             }
 
-        if self.fault_mode == "tlast" and tlast_gap > 0:
+        if self.fault_mode in ("tlast", "multi") and tlast_gap > 0:
             return 500, {
                 "ok": False,
                 "reason": f"AXI4-Stream TLAST missing/delayed by {tlast_gap} cycles",
@@ -306,7 +306,7 @@ class BoardState:
                 },
             }
 
-        if self.fault_mode == "cache" and cache_dirty:
+        if self.fault_mode in ("cache", "multi") and cache_dirty:
             return 500, {
                 "ok": False,
                 "reason": "Stale DMA buffer detected (missing cache flush/invalidate)",
@@ -434,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mock", action="store_true", help="Run in offline simulation mode")
     parser.add_argument(
         "--fault-mode",
-        choices=("none", "cross4k", "tlast", "cache"),
+        choices=("none", "cross4k", "tlast", "cache", "multi"),
         default="none",
         help="Synthetic DMA fault injection mode (for testing fuzz-dma)",
     )
