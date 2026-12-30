@@ -160,5 +160,29 @@ fn bisect_and_report_render_svg_dashboard() {
     assert_eq!(dr.status.code(), Some(0));
     assert!(String::from_utf8(dr.stdout).unwrap().contains("\"WARN\""));
 
+    // verify ledger integrity
+    let vf = Command::new(bin_path())
+        .args(["verify", "--file", hist.to_str().unwrap(), "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(vf.status.code(), Some(0));
+    assert!(String::from_utf8(vf.stdout).unwrap().contains("\"PASS\""));
+
+    // export CSV
+    let csv_path = dir.join("hist.csv");
+    let ex = Command::new(bin_path())
+        .args(["export", "--file", hist.to_str().unwrap(), "--out", csv_path.to_str().unwrap(), "--format", "csv"])
+        .output()
+        .unwrap();
+    assert_eq!(ex.status.code(), Some(0));
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    assert!(csv.contains("energy_mj"));
+    assert!(csv.contains("pynq-zu"));
+
+    // shell completions
+    let cp = Command::new(bin_path()).args(["completions", "powershell"]).output().unwrap();
+    assert_eq!(cp.status.code(), Some(0));
+    assert!(String::from_utf8(cp.stdout).unwrap().contains("Register-ArgumentCompleter"));
+
     let _ = fs::remove_dir_all(&dir);
 }

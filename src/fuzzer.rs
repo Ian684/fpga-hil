@@ -73,6 +73,8 @@ impl FaultCluster {
 #[derive(Debug, Clone)]
 pub struct FuzzOutcome {
     pub board: String,
+    pub seed: Option<u64>,
+    pub random_count: usize,
     pub total_cases: usize,
     pub passed: usize,
     pub failures: usize,
@@ -85,11 +87,71 @@ pub struct FuzzOutcome {
     pub fault_clusters: Vec<FaultCluster>,
 }
 
+/// Deterministic `xorshift64*` PRNG for reproducible property-based DMA fuzzing.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed })
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn range(&mut self, max_exclusive: usize) -> usize {
+        if max_exclusive == 0 { 0 } else { (self.next_u64() as usize) % max_exclusive }
+    }
+}
+
+pub fn random_cases(board: &str, seed: u64, count: usize) -> Vec<DmaCase> {
+    let mut rng = Rng::new(seed);
+    let addr_width = if board == "pynq-zu" { 64 } else { 32 };
+    let bursts = if board == "pynq-zu" {
+        &[16usize, 32, 64, 128, 256, 512, 1024, 2048, 4096][..]
+    } else {
+        &[16usize, 32, 64, 128, 256, 512, 1024][..]
+    };
+    let offsets = [0usize, 1, 3, 7, 16, 32, 63, 4032, 4092, 4095, 65500];
+    let lengths = [1usize, 7, 13, 32, 64, 65, 128, 256, 513, 1024, 2048, 4096];
+
+    (0..count)
+        .map(|i| {
+            let offset_bytes = offsets[rng.range(offsets.len())] + rng.range(16);
+            let length_bytes = lengths[rng.range(lengths.len())] + rng.range(32);
+            let burst_bytes = bursts[rng.range(bursts.len())];
+            let stall_cycles = if rng.range(4) == 0 { 1 + rng.range(16) } else { 0 };
+            let tlast_gap = if rng.range(8) == 0 { 1 + rng.range(4) } else { 0 };
+            let cache_dirty = rng.range(5) == 0;
+            let reset_between = rng.range(6) == 0;
+            DmaCase {
+                label: format!("rand-s{seed}-{i}"),
+                board: board.into(),
+                addr_width,
+                length_bytes,
+                offset_bytes,
+                burst_bytes,
+                tlast_gap,
+                stall_cycles,
+                cache_dirty,
+                reset_between,
+            }
+        })
+        .collect()
+}
+
 impl FuzzOutcome {
     pub fn to_json(&self) -> Json {
         json::obj(vec![
             ("schema_version", Json::String("1.0".into())),
             ("board", Json::String(self.board.clone())),
+            ("seed", self.seed.map(|s| Json::Number(s as f64)).unwrap_or(Json::Null)),
+            ("random_count", Json::Number(self.random_count as f64)),
             ("status", Json::String(if self.failures == 0 { "PASS" } else { "FAIL" }.into())),
             ("total_cases", Json::Number(self.total_cases as f64)),
             ("passed", Json::Number(self.passed as f64)),
@@ -277,8 +339,14 @@ pub fn run_fuzzer(
     repro_out: Option<&Path>,
     ila_path: Option<&Path>,
     all_faults: bool,
+    seed: Option<u64>,
+    random_count: usize,
 ) -> Result<FuzzOutcome, String> {
-    let cases = default_cases(board, max_cases);
+    let mut cases = default_cases(board, max_cases);
+    if random_count > 0 {
+        let s = seed.unwrap_or(42);
+        cases.extend(random_cases(board, s, random_count));
+    }
     let mut passed = 0usize;
     let mut failures = 0usize;
     let mut first_failure: Option<DmaCase> = None;
@@ -370,6 +438,8 @@ pub fn run_fuzzer(
 
     Ok(FuzzOutcome {
         board: board.into(),
+        seed: if random_count > 0 { Some(seed.unwrap_or(42)) } else { seed },
+        random_count,
         total_cases: cases.len(),
         passed,
         failures,
@@ -486,5 +556,15 @@ mod tests {
         assert_eq!(z2[0].addr_width, 32);
         assert_eq!(zu[0].addr_width, 64);
         assert_eq!(z2.len(), 9);
+    }
+
+    #[test]
+    fn random_cases_are_deterministic_for_seed() {
+        let a = random_cases("pynq-zu", 12345, 20);
+        let b = random_cases("pynq-zu", 12345, 20);
+        let c = random_cases("pynq-zu", 99999, 20);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a[0].addr_width, 64);
     }
 }

@@ -6,9 +6,9 @@ branding:
 
 inputs:
   version:
-    description: "fpga-hil release tag (e.g. v0.7.0)"
+    description: "fpga-hil release tag (e.g. v0.8.0)"
     required: false
-    default: "v0.7.0"
+    default: "v0.8.0"
   args:
     description: "Arguments passed directly to fpga-hil"
     required: true

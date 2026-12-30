@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Ian684/fpga-hil/schemas/history-v1.json",
+  "title": "fpga-hil RunRecord (schema_version 1.0)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "timestamp_utc",
+    "git_commit",
+    "project",
+    "board",
+    "status",
+    "bundle_sha256",
+    "total_tests",
+    "passed_tests",
+    "failed_tests",
+    "avg_latency_ms",
+    "max_latency_ms"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "timestamp_utc": { "type": "integer", "minimum": 0 },
+    "git_commit": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "board": { "enum": ["pynq-z2", "pynq-zu"] },
+    "mode": { "type": "string" },
+    "hw_verified": { "type": "boolean" },
+    "status": { "enum": ["PASS", "FAIL"] },
+    "bundle_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]+$" },
+    "total_tests": { "type": "integer", "minimum": 0 },
+    "passed_tests": { "type": "integer", "minimum": 0 },
+    "failed_tests": { "type": "integer", "minimum": 0 },
+    "avg_latency_ms": { "type": "number", "minimum": 0 },
+    "max_latency_ms": { "type": "number", "minimum": 0 },
+    "temp_c": { "type": "number" },
+    "ppa": {
+      "type": "object",
+      "properties": {
+        "wns_ns": { "type": ["number", "null"] },
+        "tns_ns": { "type": ["number", "null"] },
+        "fmax_mhz": { "type": ["number", "null"] },
+        "lut": { "type": ["integer", "null"] },
+        "ff": { "type": ["integer", "null"] },
+        "bram": { "type": ["integer", "null"] },
+        "dsp": { "type": ["integer", "null"] },
+        "power_mw": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

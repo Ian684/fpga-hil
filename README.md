@@ -45,12 +45,16 @@ cargo build --release
 | `fpga-hil init` | Generate a starter `fpga-hil.toml` for `pynq-z2` or `pynq-zu` |
 | `fpga-hil doctor` | Preflight check config, artifact hashes, daemon `/health`, board match, and Bearer auth |
 | `fpga-hil pack` | Hash `.bit`, `.hwh`, inputs, and golden vectors into an immutable SHA-256 bundle manifest |
-| `fpga-hil run` | Chunk-upload artifacts, verify SHA-256, run tests, merge `--sta`/`--util`/`--power`, detect latency regression, append JSONL history |
-| `fpga-hil fuzz-dma` | Run Z2/ZU AXI DMA boundary probes (`--all-faults` clusters & shrinks every distinct fault class), attach optional `--ila` digest, emit runnable repro script(s) |
+| `fpga-hil run` | Chunk-upload artifacts (`--retries`), verify SHA-256, run tests (`--auto-reset`), merge `--sta`/`--util`/`--power`, detect latency regression, append JSONL history |
+| `fpga-hil fuzz-dma` | Deterministic + PRNG (`--seed`/`--random`) Z2/ZU AXI DMA fuzzing (`--all-faults` clusters & shrinks every root cause), optional `--ila` digest |
+| `fpga-hil sweep` | Burst/length sweep computing latency, throughput (`MB/s`), and Pareto frontier (`text\|json\|csv\|markdown` + `--html` SVG scatter) |
 | `fpga-hil diff` | Compare two runs (or Z2 vs ZU) across latency, speedup, energy/run (`mJ`), temp, `WNS`, `LUT`, and power (`text\|json\|markdown`) |
 | `fpga-hil check` | Evaluate latest run against CI budget gates (`--min-wns-ns`, `--max-lut`, `--max-energy-mj`, etc.) with GitHub Step Summary Markdown output |
 | `fpga-hil bisect` | Binary-search `fpga-hil-history.jsonl` for the first `FAIL`, `WNS < 0`, or latency regression |
 | `fpga-hil junit` | Export `fpga-hil-history.jsonl` to standard JUnit XML for CI test summaries |
+| `fpga-hil verify` | Validate ledger schema, boards, test counts, hex digests, and timestamps |
+| `fpga-hil export` | Export `fpga-hil-history.jsonl` (including `energy_mj`) to CSV or JSON |
+| `fpga-hil completions` | Generate shell completions for `bash`, `zsh`, or `powershell` |
 | `fpga-hil reset` | Trigger soft reset / overlay reload on `fpga-hild` |
 | `fpga-hil history` | Print recorded runs across Git commits |
 | `fpga-hil report` | Render a self-contained HTML dashboard with SVG trends and Z2 vs ZU filters |
@@ -93,7 +97,7 @@ python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode multi --port 8766
 ### Reusable GitHub Action
 
 ```yaml
-- uses: Ian684/fpga-hil@v0.7.0
+- uses: Ian684/fpga-hil@v0.8.0
   with:
     args: check --file fpga-hil-history.jsonl --board z2 --min-wns-ns 0.0 --max-lut 1300 --format markdown
 ```
@@ -101,6 +105,7 @@ python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode multi --port 8766
 ## Documentation & Tests
 
 - [Architecture & wire protocol](docs/ARCHITECTURE.md)
+- [History JSON Schema](schemas/history-v1.json)
 - [AXI DMA troubleshooting guide (Z2 & ZU)](docs/DMA_TROUBLESHOOTING.md)
 - [Changelog](CHANGELOG.md)
 - [Systemd unit for `fpga-hild`](agent/systemd/fpga-hild.service)

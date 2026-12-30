@@ -1,4 +1,5 @@
 pub mod compare;
+pub mod completions;
 pub mod config;
 pub mod fuzzer;
 pub mod history;
@@ -9,3 +10,5 @@ pub mod manifest;
 pub mod ppa;
 pub mod report;
 pub mod sha256;
+pub mod sweep;
+pub mod verify;

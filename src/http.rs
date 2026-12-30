@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::thread;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -103,7 +104,32 @@ pub fn post_json(
     Ok((r.status, r.body))
 }
 
-/// Upload an arbitrary byte slice in fixed-size binary chunks (default 1 MiB).
+pub fn request_raw_retry(
+    host_port: &str,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    token: Option<&str>,
+    timeout: Duration,
+    retries: u32,
+) -> Result<HttpResponse, String> {
+    let mut attempt = 0u32;
+    loop {
+        match request_raw(host_port, method, path, content_type, body, token, timeout) {
+            Ok(resp) => return Ok(resp),
+            Err(e) if attempt < retries => {
+                attempt += 1;
+                let backoff_ms = 50u64.saturating_mul(1u64 << (attempt - 1).min(5));
+                thread::sleep(Duration::from_millis(backoff_ms));
+                let _ = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Upload an arbitrary byte slice in fixed-size binary chunks (default 1 MiB) with optional retries.
 pub fn upload_chunked(
     host_port: &str,
     name: &str,
@@ -113,11 +139,24 @@ pub fn upload_chunked(
     token: Option<&str>,
     timeout: Duration,
 ) -> Result<(), String> {
+    upload_chunked_retry(host_port, name, data, expected_sha256, chunk_size, token, timeout, 0)
+}
+
+pub fn upload_chunked_retry(
+    host_port: &str,
+    name: &str,
+    data: &[u8],
+    expected_sha256: &str,
+    chunk_size: usize,
+    token: Option<&str>,
+    timeout: Duration,
+    retries: u32,
+) -> Result<(), String> {
     let step = chunk_size.max(1024);
     let total = data.len();
     if total == 0 {
         let path = format!("/upload?name={name}&offset=0&final=1&sha256={expected_sha256}");
-        let r = request_raw(host_port, "POST", &path, "application/octet-stream", &[], token, timeout)?;
+        let r = request_raw_retry(host_port, "POST", &path, "application/octet-stream", &[], token, timeout, retries)?;
         if r.status != 200 {
             return Err(format!("upload '{name}' failed (HTTP {}): {}", r.status, r.body));
         }
@@ -133,7 +172,7 @@ pub fn upload_chunked(
         } else {
             format!("/upload?name={name}&offset={offset}&final=0")
         };
-        let r = request_raw(
+        let r = request_raw_retry(
             host_port,
             "POST",
             &path,
@@ -141,6 +180,7 @@ pub fn upload_chunked(
             &data[offset..end],
             token,
             timeout,
+            retries,
         )?;
         if r.status != 200 {
             return Err(format!(

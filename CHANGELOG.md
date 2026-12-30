@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.8.0] — 2026-12-30
+
+### Added
+- Deterministic property-based DMA fuzzing (`--seed N --random M`) via built-in `xorshift64*` PRNG, feeding directly into `--all-faults` clustering and delta shrinking.
+- `fpga-hil sweep`: burst/length matrix sweep computing latency (`ms`), throughput (`MB/s`), and exact non-dominated **Pareto frontier** (`text|json|csv|markdown` + `--html` inline SVG scatter report).
+- `fpga-hil verify`: validates `fpga-hil-history.jsonl` against `schemas/history-v1.json` (schema version, board target, test counts, hex digests, monotonic timestamps).
+- `fpga-hil export`: exports ledger rows (including `energy_mj`) to RFC-4180 CSV or JSON.
+- Resilient transfers: `--retries N` exponential backoff in chunked uploads and `--auto-reset` recovery on `fpga-hil run`.
+- `fpga-hil completions <bash|zsh|powershell>` and `schemas/history-v1.json`.
+
 ## [v0.7.0] — 2026-12-30
 
 ### Added

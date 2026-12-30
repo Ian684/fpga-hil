@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use fpga_hil::compare::{self, GateLimits};
+use fpga_hil::completions;
 use fpga_hil::config::{default_template, normalize_board, HilConfig};
 use fpga_hil::fuzzer;
 use fpga_hil::history::{self, RunRecord};
@@ -15,6 +16,8 @@ use fpga_hil::manifest::BundleManifest;
 use fpga_hil::ppa::PpaMetrics;
 use fpga_hil::report;
 use fpga_hil::sha256::sha256_hex;
+use fpga_hil::sweep;
+use fpga_hil::verify;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -28,11 +31,15 @@ fn main() -> ExitCode {
         "pack" => cmd_pack(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "fuzz-dma" => cmd_fuzz_dma(&args[1..]),
+        "sweep" => cmd_sweep(&args[1..]),
         "bisect" => cmd_bisect(&args[1..]),
         "diff" => cmd_diff(&args[1..]),
         "check" => cmd_check(&args[1..]),
+        "verify" => cmd_verify(&args[1..]),
+        "export" => cmd_export(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
         "junit" => cmd_junit(&args[1..]),
+        "completions" => cmd_completions(&args[1..]),
         "reset" => cmd_reset(&args[1..]),
         "history" => cmd_history(&args[1..]),
         "report" => cmd_report(&args[1..]),
@@ -47,26 +54,35 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "fpga-hil v0.7.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
+        "fpga-hil v0.8.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
 
 Usage:
-  fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
-  fpga-hil doctor   [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--format text|json]
-  fpga-hil pack     [--config fpga-hil.toml] [--out fpga-hil-bundle.json] [--format text|json]
-  fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--chunk-kb KB]
-                    [--sta STA.json] [--util UTIL.json] [--power PWR.json] [--no-history] [--format text|json]
-  fpga-hil fuzz-dma [--host HOST:PORT] [--board pynq-z2|pynq-zu] [--cases N] [--timeout-ms MS]
-                    [--all-faults] [--ila ILA.json] [--token TOK] [--repro-out repro_dma_hang.py] [--format text|json]
-  fpga-hil diff     [--file fpga-hil-history.jsonl] [--base COMMIT|INDEX] [--target COMMIT|INDEX]
-                    [--base-board B] [--target-board B] [--threshold-pct 5.0] [--fail-on-regress] [--format text|json|markdown]
-  fpga-hil check    [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--max-latency-ms MS]
-                    [--min-wns-ns NS] [--max-lut N] [--max-bram N] [--max-dsp N] [--max-power-mw MW]
-                    [--max-temp-c C] [--max-energy-mj MJ] [--format text|json|markdown]
-  fpga-hil bisect   [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--threshold-pct 5.0] [--format text|json]
-  fpga-hil junit    [--file fpga-hil-history.jsonl] [--out junit.xml] [--suite fpga-hil]
-  fpga-hil reset    [--host HOST:PORT] [--token TOK] [--timeout-ms MS]
-  fpga-hil history  [--file fpga-hil-history.jsonl] [--format text|json]
-  fpga-hil report   [--file fpga-hil-history.jsonl] [--out fpga-hil-report.html] [--threshold-pct 5.0]
+  fpga-hil init        [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
+  fpga-hil doctor      [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--format text|json]
+  fpga-hil pack        [--config fpga-hil.toml] [--out fpga-hil-bundle.json] [--format text|json]
+  fpga-hil run         [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--chunk-kb KB]
+                       [--retries N] [--auto-reset] [--sta STA.json] [--util UTIL.json] [--power PWR.json]
+                       [--no-history] [--format text|json]
+  fpga-hil fuzz-dma    [--host HOST:PORT] [--board pynq-z2|pynq-zu] [--cases N] [--seed N] [--random M]
+                       [--timeout-ms MS] [--all-faults] [--ila ILA.json] [--token TOK]
+                       [--repro-out repro_dma_hang.py] [--format text|json]
+  fpga-hil sweep       [--host HOST:PORT] [--board pynq-z2|pynq-zu] [--bursts 64,128,256,512,1024]
+                       [--lengths 64,512,2048,4096] [--repeats N] [--html out.html]
+                       [--token TOK] [--format text|json|csv|markdown]
+  fpga-hil diff        [--file fpga-hil-history.jsonl] [--base COMMIT|INDEX] [--target COMMIT|INDEX]
+                       [--base-board B] [--target-board B] [--threshold-pct 5.0] [--fail-on-regress]
+                       [--format text|json|markdown]
+  fpga-hil check       [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--max-latency-ms MS]
+                       [--min-wns-ns NS] [--max-lut N] [--max-bram N] [--max-dsp N] [--max-power-mw MW]
+                       [--max-temp-c C] [--max-energy-mj MJ] [--format text|json|markdown]
+  fpga-hil bisect      [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--threshold-pct 5.0] [--format text|json]
+  fpga-hil verify      [--file fpga-hil-history.jsonl] [--format text|json]
+  fpga-hil export      [--file fpga-hil-history.jsonl] [--out history.csv] [--format csv|json]
+  fpga-hil junit       [--file fpga-hil-history.jsonl] [--out junit.xml] [--suite fpga-hil]
+  fpga-hil completions <bash|zsh|powershell>
+  fpga-hil reset       [--host HOST:PORT] [--token TOK] [--timeout-ms MS]
+  fpga-hil history     [--file fpga-hil-history.jsonl] [--format text|json]
+  fpga-hil report      [--file fpga-hil-history.jsonl] [--out fpga-hil-report.html] [--threshold-pct 5.0]
 
 Environment:
   FPGA_HIL_TOKEN    Optional Bearer token sent to fpga-hild when --token is omitted.
@@ -183,6 +199,8 @@ fn cmd_run(args: &[String]) -> i32 {
     let cfg_path = PathBuf::from(arg_val(args, "--config").unwrap_or_else(|| "fpga-hil.toml".into()));
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
     let no_history = has_flag(args, "--no-history");
+    let auto_reset = has_flag(args, "--auto-reset");
+    let retries = arg_val(args, "--retries").and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let token = resolve_token(args);
     let chunk_size = arg_val(args, "--chunk-kb")
         .and_then(|s| s.parse::<usize>().ok())
@@ -241,11 +259,11 @@ fn cmd_run(args: &[String]) -> i32 {
     let timeout = Duration::from_millis(cfg.timeout_ms);
 
     // Stream binary artifacts in chunks before triggering /deploy
-    if let Err(e) = http::upload_chunked(&host, "design.bit", &bit_bytes, &bit_sha, chunk_size, token.as_deref(), timeout) {
+    if let Err(e) = http::upload_chunked_retry(&host, "design.bit", &bit_bytes, &bit_sha, chunk_size, token.as_deref(), timeout, retries) {
         eprintln!("error: {e}");
         return 2;
     }
-    if let Err(e) = http::upload_chunked(&host, "design.hwh", &hwh_bytes, &hwh_sha, chunk_size, token.as_deref(), timeout) {
+    if let Err(e) = http::upload_chunked_retry(&host, "design.hwh", &hwh_bytes, &hwh_sha, chunk_size, token.as_deref(), timeout, retries) {
         eprintln!("error: {e}");
         return 2;
     }
@@ -297,11 +315,11 @@ fn cmd_run(args: &[String]) -> i32 {
         let gold_sha = sha256_hex(&gold_bytes);
         let in_name = format!("in_{}.bin", t.name);
         let gold_name = format!("gold_{}.bin", t.name);
-        if let Err(e) = http::upload_chunked(&host, &in_name, &in_bytes, &in_sha, chunk_size, token.as_deref(), timeout) {
+        if let Err(e) = http::upload_chunked_retry(&host, &in_name, &in_bytes, &in_sha, chunk_size, token.as_deref(), timeout, retries) {
             eprintln!("error: {e}");
             return 2;
         }
-        if let Err(e) = http::upload_chunked(&host, &gold_name, &gold_bytes, &gold_sha, chunk_size, token.as_deref(), timeout) {
+        if let Err(e) = http::upload_chunked_retry(&host, &gold_name, &gold_bytes, &gold_sha, chunk_size, token.as_deref(), timeout, retries) {
             eprintln!("error: {e}");
             return 2;
         }
@@ -317,7 +335,13 @@ fn cmd_run(args: &[String]) -> i32 {
         ])
         .to_json_compact();
 
-        let (status, resp_body) = match http::post_json(&host, "/run", &req_body, token.as_deref(), Duration::from_millis(t.timeout_ms)) {
+        let t_timeout = Duration::from_millis(t.timeout_ms);
+        let mut run_resp = http::post_json(&host, "/run", &req_body, token.as_deref(), t_timeout);
+        if auto_reset && !matches!(&run_resp, Ok((200, _))) {
+            let _ = http::post_json(&host, "/reset", "{}", token.as_deref(), t_timeout);
+            run_resp = http::post_json(&host, "/run", &req_body, token.as_deref(), t_timeout);
+        }
+        let (status, resp_body) = match run_resp {
             Ok(v) => v,
             Err(e) => {
                 failed_tests += 1;
@@ -466,6 +490,8 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
 
     let all_faults = has_flag(args, "--all-faults");
+    let seed = arg_val(args, "--seed").and_then(|s| s.parse::<u64>().ok());
+    let random_count = arg_val(args, "--random").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     let outcome = match fuzzer::run_fuzzer(
         &host,
         &board,
@@ -475,6 +501,8 @@ fn cmd_fuzz_dma(args: &[String]) -> i32 {
         Some(&repro_out),
         ila_buf.as_deref(),
         all_faults,
+        seed,
+        random_count,
     ) {
         Ok(o) => o,
         Err(e) => { eprintln!("error: {e}"); return 2; }
@@ -743,6 +771,112 @@ fn cmd_junit(args: &[String]) -> i32 {
     }
     println!("Wrote JUnit XML ({} runs) -> {}", records.len(), out_path.display());
     0
+}
+
+fn cmd_sweep(args: &[String]) -> i32 {
+    let host = arg_val(args, "--host").unwrap_or_else(|| "127.0.0.1:8765".into());
+    let raw_board = arg_val(args, "--board").unwrap_or_else(|| "pynq-z2".into());
+    let board = match normalize_board(&raw_board) {
+        Ok(b) => b,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    let parse_list = |flag: &str, default: Vec<usize>| -> Vec<usize> {
+        arg_val(args, flag)
+            .map(|s| s.split(',').filter_map(|p| p.trim().parse::<usize>().ok()).filter(|&n| n > 0).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(default)
+    };
+    let bursts = parse_list("--bursts", vec![64, 128, 256, 512, 1024]);
+    let lengths = parse_list("--lengths", vec![64, 512, 2048, 4096]);
+    let repeats = arg_val(args, "--repeats").and_then(|s| s.parse::<usize>().ok()).unwrap_or(3);
+    let timeout_ms = arg_val(args, "--timeout-ms").and_then(|s| s.parse::<u64>().ok()).unwrap_or(3000);
+    let token = resolve_token(args);
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let html_out = arg_val(args, "--html").map(PathBuf::from);
+
+    let points = sweep::run_sweep(&host, &board, &bursts, &lengths, repeats, token.as_deref(), Duration::from_millis(timeout_ms));
+    if let Some(ref p) = html_out {
+        if let Err(e) = sweep::write_html_pareto(p, &board, &points) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    }
+    match fmt.as_str() {
+        "json" => println!("{}", Json::Array(points.iter().map(|p| p.to_json()).collect()).to_json_pretty()),
+        "csv" => print!("{}", sweep::render_csv(&points)),
+        "markdown" => print!("{}", sweep::render_markdown(&points)),
+        _ => {
+            println!("fpga-hil sweep [{host} | {board}] ({} points)", points.len());
+            println!("{:<10} {:<10} {:<6} {:>10} {:>12} {:>6}", "LEN_B", "BURST_B", "OK", "AVG_MS", "MB/s", "PARETO");
+            for p in &points {
+                println!(
+                    "{:<10} {:<10} {:<6} {:>10.3} {:>12.3} {:>6}",
+                    p.length_bytes, p.burst_bytes, if p.ok { "PASS" } else { "FAIL" },
+                    p.avg_latency_ms, p.throughput_mb_s, if p.pareto { "★" } else { "" }
+                );
+            }
+            if let Some(p) = html_out {
+                println!("Wrote Pareto HTML report -> {}", p.display());
+            }
+        }
+    }
+    0
+}
+
+fn cmd_verify(args: &[String]) -> i32 {
+    let path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let rep = match verify::verify_file(&path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    if fmt == "json" {
+        println!("{}", rep.to_json().to_json_pretty());
+    } else if rep.ok() {
+        println!("fpga-hil verify — PASS ({}/{} records valid)", rep.valid_records, rep.total_lines);
+    } else {
+        println!("fpga-hil verify — FAIL ({} issue(s) in {} line(s))", rep.issues.len(), rep.total_lines);
+        for i in &rep.issues {
+            println!("  line {}: [{}] {}", i.line, i.field, i.message);
+        }
+    }
+    if rep.ok() { 0 } else { 1 }
+}
+
+fn cmd_export(args: &[String]) -> i32 {
+    let path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "csv".into());
+    let out_path = arg_val(args, "--out").map(PathBuf::from);
+    let records = match history::load(&path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    let content = match fmt.as_str() {
+        "json" => Json::Array(records.iter().map(|r| r.to_json()).collect()).to_json_pretty() + "\n",
+        "csv" => verify::export_csv(&records),
+        other => { eprintln!("error: unsupported export format '{other}' (use csv or json)"); return 2; }
+    };
+    if let Some(out) = out_path {
+        if let Err(e) = fs::write(&out, &content) {
+            eprintln!("error: failed to write '{}': {e}", out.display());
+            return 2;
+        }
+        println!("Exported {} records ({fmt}) -> {}", records.len(), out.display());
+    } else {
+        print!("{content}");
+    }
+    0
+}
+
+fn cmd_completions(args: &[String]) -> i32 {
+    let Some(shell) = args.first() else {
+        eprintln!("error: specify shell (bash, zsh, or powershell)");
+        return 2;
+    };
+    match completions::generate(shell) {
+        Ok(script) => { print!("{script}"); 0 }
+        Err(e) => { eprintln!("error: {e}"); 2 }
+    }
 }
 
 fn cmd_bisect(args: &[String]) -> i32 {
