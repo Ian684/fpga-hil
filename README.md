@@ -3,8 +3,8 @@
 Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA hang fuzzer with minimal counterexample reduction, and Git-linked regression tracker.
 
 - **Single-binary Rust CLI** (`std` only — zero external crates: pure-Rust FIPS 180-4 SHA-256, base64, TOML parser, HTTP/1.1 client, JSON engine, `sta-digest`/`util-budget` PPA parser, and HTML report generator).
-- **Zero-dependency Python board daemon** (`agent/fpga_hild.py`) with real base64 file staging, board-side SHA-256 verification, AXI DMA `DMASR` bit decoding, byte-level golden mismatch reporting, Linux XADC temperature reading, `/reset` soft-reset endpoint, `--mock` simulation, and `--fault-mode` injection.
-- **Honest verification tracking**: every run records `mode` (`mock` vs `pynq`) and `hw_verified` (`true` **only** when executed and passed on live `pynq` hardware — never stamped in mock mode).
+- **Zero-dependency Python board daemon** (`agent/fpga_hild.py`) with base64 file staging, SHA-256 verification, AXI DMA `DMASR` bit decoding, byte-level golden mismatch reporting, Linux XADC temperature reading, `/reset` endpoint, `--mock` simulation, `--fault-mode` injection, and a `pynq.Overlay` staging interface (`HTTP 501` until an accelerator-specific DMA hook is wired).
+- **Reproducible run ledger**: every run records `mode`, `bundle_sha256`, latency, temperature, and optional PPA metrics in JSONL history (`schema_version: "1.0"`).
 
 [![CI](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml/badge.svg)](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
@@ -52,11 +52,6 @@ python3 agent/fpga_hild.py --mock --fault-mode cross4k --port 8766
 ```
 
 `fpga-hil` catches the fault, shrinks `len=256, offset=4032` down to **`len=65, offset=4032`** (1 byte past the 4096 boundary), and writes a standalone runnable `repro_dma_hang.py`.
-
-## Verification Status
-
-- **CLI / protocol / SHA-256 / base64 / PPA parser / DMA fuzzer / reducer / mock daemon**: tested in local & CI test suites (`cargo test`, `python3 -m unittest discover -s agent -v`).
-- **Live PYNQ-Z2 hardware execution**: pending on-board run. In live (`pynq`) mode, `agent/fpga_hild.py` stages/verifies `.bit` + `.hwh`, loads `pynq.Overlay`, reads XADC temperature, and fails loudly (`HTTP 501`) until you bind your accelerator-specific DMA hook in `BoardState`.
 
 ## Tests
 
