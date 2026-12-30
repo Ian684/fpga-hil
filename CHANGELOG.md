@@ -1,0 +1,20 @@
+# Changelog
+
+## [v0.5.0] — 2026-12-30
+
+### Added
+- Chunked binary artifact upload (`POST /upload`) with final SHA-256 verification on daemon.
+- Optional Bearer token authentication (`--token` / `FPGA_HIL_TOKEN`) for lab LAN deployments.
+- Reusable AXI DMA adapter (`agent/adapters/pynq_dma.py`) with 4 KiB transfer splitting, `DMASR` bit decoding, and `PynqDmaRunner` wrapper.
+- Explicit board profiles and validation restricted to **`pynq-z2`** (Zynq-7020 / 32-bit DMA / XADC) and **`pynq-zu`** (XCZU5EG / 64-bit DMA / AMS-SysMon).
+- Expanded DMA boundary fuzzer with `cache_dirty` probe, `--fault-mode cache`, and `--ila` correlation for `ila-digest` reports.
+- `fpga-hil bisect` binary-search command over `fpga-hil-history.jsonl` to pinpoint the first `FAIL`, `WNS < 0`, or latency regression.
+- Power (`--power` / `mW`) and `TNS` PPA metrics alongside `WNS`, `Fmax`, `LUT`, `FF`, `BRAM`, and `DSP`.
+- Self-contained interactive HTML dashboard with inline SVG trend charts, Z2 vs ZU summary cards, and client-side table filters.
+- `examples/pynq-zu/` starter config and vectors, `agent/systemd/fpga-hild.service`, `docs/ARCHITECTURE.md`, and cross-platform release workflow (`.github/workflows/release.yml`).
+
+## [v0.2.0] — 2026-12-30
+- Base64 artifact transfer, board-side SHA-256 checks, `sta-digest`/`util-budget` PPA integration, `/reset` endpoint, and HTML regression report.
+
+## [v0.1.0] — 2026-12-30
+- Initial zero-dependency Rust CLI (`init`, `pack`, `run`, `fuzz-dma`, `history`, `report`), FIPS 180-4 SHA-256, minimal DMA counterexample reducer, and Python mock daemon.

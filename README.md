@@ -3,9 +3,22 @@
 Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA boundary fuzzer with minimal counterexample reduction, and Git-linked regression dashboard for **PYNQ-Z2** and **PYNQ-ZU**.
 
 [![CI](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml/badge.svg)](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ian684/fpga-hil)](https://github.com/Ian684/fpga-hil/releases/latest)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Rust std only](https://img.shields.io/badge/rust-zero%20deps-orange)
 ![Targets: Z2 & ZU](https://img.shields.io/badge/targets-pynq--z2%20%7C%20pynq--zu-38bdf8)
+
+<p align="center">
+  <img src="docs/images/demo-terminal.svg" alt="fpga-hil v0.5.0 CLI session (run, bisect, fuzz-dma with ILA correlation)" width="100%">
+</p>
+
+## Install
+
+Download a pre-built binary (Linux `x86_64`, macOS `arm64`, Windows `x86_64` + `.sha256`) from [GitHub Releases](https://github.com/Ian684/fpga-hil/releases/latest), or build from source:
+
+```sh
+cargo build --release
+```
 
 ## Supported Boards
 
@@ -64,6 +77,8 @@ python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode cross4k --port 87
 ## Documentation & Tests
 
 - [Architecture & wire protocol](docs/ARCHITECTURE.md)
+- [AXI DMA troubleshooting guide (Z2 & ZU)](docs/DMA_TROUBLESHOOTING.md)
+- [Changelog](CHANGELOG.md)
 - [Systemd unit for `fpga-hild`](agent/systemd/fpga-hild.service)
 
 ```sh

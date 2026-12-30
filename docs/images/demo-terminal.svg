@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390">
+  <rect width="920" height="390" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <circle cx="28" cy="24" r="6" fill="#ff5f56"/>
+  <circle cx="48" cy="24" r="6" fill="#ffbd2e"/>
+  <circle cx="68" cy="24" r="6" fill="#27c93f"/>
+  <text x="460" y="29" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="13">fpga-hil v0.5.0 — mock E2E session (pynq-z2 &amp; pynq-zu)</text>
+  <line x1="0" y1="44" x2="920" y2="44" stroke="#21262d" stroke-width="1"/>
+  <g font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="13.5">
+    <text x="24" y="76" fill="#3fb950">$ fpga-hil run --config examples/fault-v-pynq-z2/fpga-hil.toml --sta sta1.json --util util.json --power pwr.json</text>
+    <text x="24" y="102" fill="#e6edf3">fpga-hil RUN [fault-v | pynq-z2 | mock] — <tspan fill="#3fb950" font-weight="bold">PASS</tspan> (1/1 passed) | avg=1.579ms max=1.712ms | temp=47.2C</text>
+    <text x="24" y="124" fill="#8b949e">  PPA         : WNS=1.42 ns | TNS=0.00 ns | Fmax=53.8 MHz | LUT=1240 | FF=880 | BRAM=18 | DSP=4 | Power=850 mW</text>
+
+    <text x="24" y="160" fill="#3fb950">$ fpga-hil bisect --file combined.jsonl --board pynq-z2</text>
+    <text x="24" y="186" fill="#d29922">bisect: first bad run at index #1 (1 steps) — commit=unknown board=pynq-z2 reason=timing violation WNS=-0.25ns</text>
+
+    <text x="24" y="224" fill="#3fb950">$ fpga-hil fuzz-dma --host 127.0.0.1:18802 --board pynq-zu --ila ila.json --repro-out repro_zu.py</text>
+    <text x="24" y="250" fill="#f85149">fpga-hil fuzz-dma [127.0.0.1:18802 | pynq-zu] — FAIL (3 failed / 9 total)</text>
+    <text x="24" y="274" fill="#c9d1d9">  first fault : AXI DMA S2MM hang: transfer crosses 4KB boundary without split</text>
+    <text x="24" y="298" fill="#38bdf8">  minimized   : len=65 offset=4032 burst=16 stall=0 tlast_gap=0 cache_dirty=false reset=false</text>
+    <text x="24" y="322" fill="#8b949e">  ila digest  : {"deadlock":true,"first_stall_cycle":42,"stall_cycles":128,"status":"DEADLOCK"}</text>
+    <text x="24" y="346" fill="#c9d1d9">  repro script: repro_zu.py  (reproduces HTTP 500 CROSS_4K_BOUNDARY)</text>
+  </g>
+</svg>
