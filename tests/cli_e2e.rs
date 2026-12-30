@@ -132,5 +132,33 @@ fn bisect_and_report_render_svg_dashboard() {
     assert!(ck_out.contains("wns_ns"));
     assert!(ck_out.contains("FAIL"));
 
+    // export JUnit XML
+    let junit_path = dir.join("junit.xml");
+    let ju = Command::new(bin_path())
+        .args(["junit", "--file", hist.to_str().unwrap(), "--out", junit_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(ju.status.code(), Some(0));
+    let xml = fs::read_to_string(&junit_path).unwrap();
+    assert!(xml.contains("failures=\"1\""));
+    assert!(xml.contains("WNS=-0.25 ns"));
+
+    // doctor preflight on dummy config (offline daemon -> WARN, exit 0)
+    let cfg = dir.join("fpga-hil.toml");
+    let _ = Command::new(bin_path())
+        .args(["init", "--board", "z2", "--out", cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    fs::write(dir.join("design.bit"), b"BIT").unwrap();
+    fs::write(dir.join("design.hwh"), b"HWH").unwrap();
+    fs::write(dir.join("input.bin"), b"IN").unwrap();
+    fs::write(dir.join("golden.bin"), b"GOLD").unwrap();
+    let dr = Command::new(bin_path())
+        .args(["doctor", "--config", cfg.to_str().unwrap(), "--host", "127.0.0.1:19999", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(dr.status.code(), Some(0));
+    assert!(String::from_utf8(dr.stdout).unwrap().contains("\"WARN\""));
+
     let _ = fs::remove_dir_all(&dir);
 }

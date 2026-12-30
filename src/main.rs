@@ -10,6 +10,7 @@ use fpga_hil::fuzzer;
 use fpga_hil::history::{self, RunRecord};
 use fpga_hil::http;
 use fpga_hil::json::{self, Json};
+use fpga_hil::junit;
 use fpga_hil::manifest::BundleManifest;
 use fpga_hil::ppa::PpaMetrics;
 use fpga_hil::report;
@@ -30,6 +31,8 @@ fn main() -> ExitCode {
         "bisect" => cmd_bisect(&args[1..]),
         "diff" => cmd_diff(&args[1..]),
         "check" => cmd_check(&args[1..]),
+        "doctor" => cmd_doctor(&args[1..]),
+        "junit" => cmd_junit(&args[1..]),
         "reset" => cmd_reset(&args[1..]),
         "history" => cmd_history(&args[1..]),
         "report" => cmd_report(&args[1..]),
@@ -44,10 +47,11 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "fpga-hil v0.6.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
+        "fpga-hil v0.7.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
 
 Usage:
   fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
+  fpga-hil doctor   [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--format text|json]
   fpga-hil pack     [--config fpga-hil.toml] [--out fpga-hil-bundle.json] [--format text|json]
   fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--chunk-kb KB]
                     [--sta STA.json] [--util UTIL.json] [--power PWR.json] [--no-history] [--format text|json]
@@ -59,6 +63,7 @@ Usage:
                     [--min-wns-ns NS] [--max-lut N] [--max-bram N] [--max-dsp N] [--max-power-mw MW]
                     [--max-temp-c C] [--max-energy-mj MJ] [--format text|json|markdown]
   fpga-hil bisect   [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--threshold-pct 5.0] [--format text|json]
+  fpga-hil junit    [--file fpga-hil-history.jsonl] [--out junit.xml] [--suite fpga-hil]
   fpga-hil reset    [--host HOST:PORT] [--token TOK] [--timeout-ms MS]
   fpga-hil history  [--file fpga-hil-history.jsonl] [--format text|json]
   fpga-hil report   [--file fpga-hil-history.jsonl] [--out fpga-hil-report.html] [--threshold-pct 5.0]
@@ -627,6 +632,117 @@ fn cmd_check(args: &[String]) -> i32 {
         }
     }
     if all_pass { 0 } else { 1 }
+}
+
+fn cmd_doctor(args: &[String]) -> i32 {
+    let cfg_path = PathBuf::from(arg_val(args, "--config").unwrap_or_else(|| "fpga-hil.toml".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let token = resolve_token(args);
+    let mut checks: Vec<(&str, &str, String)> = Vec::new();
+    let mut failed = false;
+
+    let cfg = match HilConfig::load(&cfg_path) {
+        Ok(c) => {
+            checks.push(("config", "PASS", format!("loaded {} (board={})", cfg_path.display(), c.board)));
+            Some(c)
+        }
+        Err(e) => {
+            failed = true;
+            checks.push(("config", "FAIL", e));
+            None
+        }
+    };
+
+    if let Some(ref c) = cfg {
+        match BundleManifest::build(&cfg_path, c) {
+            Ok(m) => checks.push((
+                "artifacts",
+                "PASS",
+                format!("{} files hashed (bundle={})", m.files.len(), &m.bundle_sha256[..12]),
+            )),
+            Err(e) => {
+                failed = true;
+                checks.push(("artifacts", "FAIL", e));
+            }
+        }
+
+        let host = arg_val(args, "--host").unwrap_or_else(|| c.host.clone());
+        match http::get_json(&host, "/health", token.as_deref(), Duration::from_millis(2000)) {
+            Ok((200, body)) => {
+                if let Ok(j) = json::parse(&body) {
+                    let dboard = j.get("board").and_then(|v| v.as_str()).unwrap_or("unknown");
+                    let dmode = j.get("mode").and_then(|v| v.as_str()).unwrap_or("unknown");
+                    let auth_req = j.get("auth_required").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if dboard == c.board {
+                        checks.push(("daemon", "PASS", format!("{host} healthy (board={dboard}, mode={dmode})")));
+                    } else {
+                        failed = true;
+                        checks.push(("daemon", "FAIL", format!("board mismatch: config='{}' vs daemon='{dboard}'", c.board)));
+                    }
+                    if auth_req && token.is_none() {
+                        failed = true;
+                        checks.push(("auth", "FAIL", "daemon requires Bearer token (--token or FPGA_HIL_TOKEN)".into()));
+                    } else {
+                        checks.push(("auth", "PASS", if auth_req { "token configured".into() } else { "no token required".into() }));
+                    }
+                } else {
+                    failed = true;
+                    checks.push(("daemon", "FAIL", "invalid JSON from /health".into()));
+                }
+            }
+            Ok((code, _)) => {
+                failed = true;
+                checks.push(("daemon", "FAIL", format!("{host}/health returned HTTP {code}")));
+            }
+            Err(e) => {
+                checks.push(("daemon", "WARN", format!("unreachable ({host}): {e}")));
+            }
+        }
+    }
+
+    if fmt == "json" {
+        let arr = checks
+            .iter()
+            .map(|(k, st, msg)| {
+                json::obj(vec![
+                    ("check", Json::String((*k).into())),
+                    ("status", Json::String((*st).into())),
+                    ("detail", Json::String(msg.clone())),
+                ])
+            })
+            .collect();
+        println!(
+            "{}",
+            json::obj(vec![
+                ("schema_version", Json::String("1.0".into())),
+                ("status", Json::String(if failed { "FAIL" } else { "PASS" }.into())),
+                ("checks", Json::Array(arr)),
+            ])
+            .to_json_pretty()
+        );
+    } else {
+        println!("fpga-hil doctor — {}", if failed { "FAIL" } else { "OK" });
+        for (k, st, msg) in &checks {
+            println!("  [{st:<4}] {k:<10} {msg}");
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+fn cmd_junit(args: &[String]) -> i32 {
+    let hist_path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let out_path = PathBuf::from(arg_val(args, "--out").unwrap_or_else(|| "junit.xml".into()));
+    let suite = arg_val(args, "--suite").unwrap_or_else(|| "fpga-hil".into());
+    let records = match history::load(&hist_path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    if let Err(e) = junit::write_junit_xml(&out_path, &records, &suite) {
+        eprintln!("error: {e}");
+        return 2;
+    }
+    println!("Wrote JUnit XML ({} runs) -> {}", records.len(), out_path.display());
+    0
 }
 
 fn cmd_bisect(args: &[String]) -> i32 {

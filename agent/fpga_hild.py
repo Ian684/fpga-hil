@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fpga-hild v0.5.0: Zero-dependency daemon for PYNQ-Z2 and PYNQ-ZU.
+"""fpga-hild v0.7.0: Zero-dependency daemon for PYNQ-Z2 and PYNQ-ZU.
 
 Features:
 - Chunked binary `/upload` with board-side SHA-256 verification
@@ -421,7 +421,7 @@ def build_server(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="fpga-hild", description="Board daemon for fpga-hil v0.5.0.")
+    parser = argparse.ArgumentParser(prog="fpga-hild", description="Board daemon for fpga-hil v0.7.0.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
@@ -443,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     board = normalize_board(args.board)
     server = build_server(args.host, args.port, board, args.mock, args.fault_mode, token=args.token or None)
     print(
-        f"fpga-hild v0.5.0 listening on http://{args.host}:{args.port} "
+        f"fpga-hild v0.7.0 listening on http://{args.host}:{args.port} "
         f"(board={board}, mode={'mock' if args.mock else 'pynq'}, auth={'on' if args.token else 'off'}, fault={args.fault_mode})",
         flush=True,
     )

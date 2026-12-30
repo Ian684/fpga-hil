@@ -4,6 +4,7 @@ pub mod fuzzer;
 pub mod history;
 pub mod http;
 pub mod json;
+pub mod junit;
 pub mod manifest;
 pub mod ppa;
 pub mod report;

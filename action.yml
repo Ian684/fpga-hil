@@ -1,0 +1,49 @@
+name: "fpga-hil CI Gate"
+description: "Run fpga-hil (PYNQ-Z2 / PYNQ-ZU) checks, diffs, or JUnit exports using pre-built zero-dependency binaries."
+branding:
+  icon: "cpu"
+  color: "orange"
+
+inputs:
+  version:
+    description: "fpga-hil release tag (e.g. v0.7.0)"
+    required: false
+    default: "v0.7.0"
+  args:
+    description: "Arguments passed directly to fpga-hil"
+    required: true
+  write-summary:
+    description: "Append command stdout to GITHUB_STEP_SUMMARY (true/false)"
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download fpga-hil binary and verify SHA-256
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "${{ runner.os }}-${{ runner.arch }}" in
+          Linux-X64)   TARGET="x86_64-unknown-linux-gnu"; EXT="" ;;
+          macOS-ARM64) TARGET="aarch64-apple-darwin"; EXT="" ;;
+          Windows-X64) TARGET="x86_64-pc-windows-msvc"; EXT=".exe" ;;
+          *) echo "Unsupported runner: ${{ runner.os }}-${{ runner.arch }}" >&2; exit 2 ;;
+        esac
+        BIN="fpga-hil-${{ inputs.version }}-${TARGET}${EXT}"
+        BASE="https://github.com/Ian684/fpga-hil/releases/download/${{ inputs.version }}"
+        curl -fsSL -o "$RUNNER_TEMP/$BIN" "$BASE/$BIN"
+        curl -fsSL -o "$RUNNER_TEMP/$BIN.sha256" "$BASE/$BIN.sha256"
+        (cd "$RUNNER_TEMP" && (sha256sum -c "$BIN.sha256" || shasum -a 256 -c "$BIN.sha256"))
+        chmod +x "$RUNNER_TEMP/$BIN" || true
+        echo "FPGA_HIL_BIN=$RUNNER_TEMP/$BIN" >> "$GITHUB_ENV"
+
+    - name: Execute fpga-hil
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${{ inputs.write-summary }}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          "$FPGA_HIL_BIN" ${{ inputs.args }} | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          "$FPGA_HIL_BIN" ${{ inputs.args }}
+        fi

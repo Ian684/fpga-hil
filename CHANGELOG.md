@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.7.0] — 2026-12-30
+
+### Added
+- `fpga-hil doctor`: preflight diagnostics checking `fpga-hil.toml`, board target (`pynq-z2`/`pynq-zu`), artifact SHA-256 hashing, daemon `/health`, board match, and Bearer auth status.
+- `fpga-hil junit`: standard JUnit XML exporter for GitHub Actions, GitLab CI, and Jenkins (flags both run failures and `WNS < 0` timing violations).
+- Reusable GitHub Composite Action (`action.yml`) downloading verified pre-built release binaries and piping output directly into `GITHUB_STEP_SUMMARY`.
+- Updated `docs/images/demo-terminal.svg` showcasing `--all-faults` multi-root-cause shrinking, `diff`, `check`, and `junit`.
+
 ## [v0.6.0] — 2026-12-30
 
 ### Added
