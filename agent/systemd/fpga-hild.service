@@ -1,0 +1,16 @@
+[Unit]
+Description=fpga-hild board daemon (PYNQ-Z2 / PYNQ-ZU)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/fpga-hil/agent
+Environment=FPGA_HIL_BOARD=pynq-z2
+Environment=FPGA_HIL_TOKEN=
+ExecStart=/usr/bin/python3 /opt/fpga-hil/agent/fpga_hild.py --host 0.0.0.0 --port 8765 --board ${FPGA_HIL_BOARD}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

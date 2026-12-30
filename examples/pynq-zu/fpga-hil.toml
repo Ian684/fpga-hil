@@ -1,0 +1,16 @@
+project = "dma-bench-zu"
+board = "pynq-zu"
+host = "127.0.0.1:8765"
+bitstream = "design.bit"
+hwh = "design.hwh"
+clock_mhz = 100.0
+timeout_ms = 5000
+history_file = "fpga-hil-history.jsonl"
+max_latency_regress_pct = 10.0
+
+[[tests]]
+name = "dma-loopback-zu"
+input = "input.bin"
+golden = "golden.bin"
+repeats = 4
+timeout_ms = 5000

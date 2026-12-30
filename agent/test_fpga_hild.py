@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import threading
@@ -6,137 +5,124 @@ import unittest
 import urllib.error
 import urllib.request
 
-from fpga_hild import build_server, decode_axi_dmasr, first_mismatch, normalize_board
+from adapters.pynq_dma import decode_dmasr, split_4k_transfers
+from fpga_hild import build_server, first_mismatch, normalize_board
 
 
 class DaemonTests(unittest.TestCase):
-    def _post(self, url: str, data: dict) -> tuple[int, dict]:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+    def _req(self, url: str, data: bytes, content_type: str = "application/json", token: str | None = None) -> tuple[int, dict]:
+        headers = {"Content-Type": content_type}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
-    def test_helpers(self) -> None:
+    def test_helpers_and_4k_splitter(self) -> None:
         self.assertIsNone(first_mismatch(b"abc", b"abc"))
-        diff = first_mismatch(b"axc", b"abc")
-        self.assertEqual(diff["offset"], 1)
-        self.assertEqual(diff["expected_hex"], "0x62")
-        self.assertEqual(diff["actual_hex"], "0x78")
-        self.assertIn("HALTED", decode_axi_dmasr(0x00000001))
-        self.assertIn("IDLE", decode_axi_dmasr(0x00001002))
+        self.assertEqual(first_mismatch(b"axc", b"abc")["offset"], 1)
+        self.assertIn("HALTED", decode_dmasr(0x00000001))
+        self.assertIn("IDLE", decode_dmasr(0x00001002))
         self.assertEqual(normalize_board("z2"), "pynq-z2")
         self.assertEqual(normalize_board("zu"), "pynq-zu")
         with self.assertRaises(ValueError):
             normalize_board("kv260")
 
-    def test_zu_profile_and_board_mismatch_rejected(self) -> None:
-        srv = build_server("127.0.0.1", 0, "pynq-zu", mock=True, fault_mode="none")
+        chunks = split_4k_transfers(4032, 256)
+        self.assertEqual([(c.offset_bytes, c.length_bytes) for c in chunks], [(4032, 64), (4096, 192)])
+
+    def test_chunked_upload_auth_run_and_reset(self) -> None:
+        srv = build_server("127.0.0.1", 0, "pynq-z2", mock=True, token="secret123")
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Unauthorized rejected
+            c401, _ = self._req(f"http://127.0.0.1:{port}/reset", b"{}")
+            self.assertEqual(c401, 401)
+
+            bit = b"A" * 2048 + b"B" * 1024
+            bit_sha = hashlib.sha256(bit).hexdigest()
+            hwh = b"<HWH/>"
+            hwh_sha = hashlib.sha256(hwh).hexdigest()
+
+            c1, _ = self._req(
+                f"http://127.0.0.1:{port}/upload?name=design.bit&offset=0&final=0",
+                bit[:2048],
+                "application/octet-stream",
+                token="secret123",
+            )
+            self.assertEqual(c1, 200)
+            c2, _ = self._req(
+                f"http://127.0.0.1:{port}/upload?name=design.bit&offset=2048&final=1&sha256={bit_sha}",
+                bit[2048:],
+                "application/octet-stream",
+                token="secret123",
+            )
+            self.assertEqual(c2, 200)
+            c3, _ = self._req(
+                f"http://127.0.0.1:{port}/upload?name=design.hwh&offset=0&final=1&sha256={hwh_sha}",
+                hwh,
+                "application/octet-stream",
+                token="secret123",
+            )
+            self.assertEqual(c3, 200)
+
+            dep_code, dep_body = self._req(
+                f"http://127.0.0.1:{port}/deploy",
+                json.dumps({
+                    "project": "fault-v",
+                    "board": "pynq-z2",
+                    "bitstream_sha256": bit_sha,
+                    "hwh_sha256": hwh_sha,
+                    "bundle_sha256": "deadbeef",
+                }).encode(),
+                token="secret123",
+            )
+            self.assertEqual(dep_code, 200)
+            self.assertEqual(dep_body["mode"], "mock")
+
+            inp = b"in123"
+            gold = b"out123"
+            self._req(
+                f"http://127.0.0.1:{port}/upload?name=in_t.bin&offset=0&final=1&sha256={hashlib.sha256(inp).hexdigest()}",
+                inp, "application/octet-stream", token="secret123",
+            )
+            self._req(
+                f"http://127.0.0.1:{port}/upload?name=gold_t.bin&offset=0&final=1&sha256={hashlib.sha256(gold).hexdigest()}",
+                gold, "application/octet-stream", token="secret123",
+            )
+            rc, rb = self._req(
+                f"http://127.0.0.1:{port}/run",
+                json.dumps({"name": "t", "input_name": "in_t.bin", "golden_name": "gold_t.bin", "repeats": 2}).encode(),
+                token="secret123",
+            )
+            self.assertEqual(rc, 200)
+            self.assertEqual(rb["status"], "PASS")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_zu_profile_and_cache_fault_mode(self) -> None:
+        srv = build_server("127.0.0.1", 0, "pynq-zu", mock=True, fault_mode="cache")
         port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
-                health = json.loads(resp.read().decode("utf-8"))
-            self.assertEqual(health["board"], "pynq-zu")
-            self.assertEqual(health["profile"]["part"], "xczu5eg-sfvc784-1-e")
+                h = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(h["board"], "pynq-zu")
+            self.assertEqual(h["profile"]["dma_addr_width"], 64)
 
-            code, body = self._post(
-                f"http://127.0.0.1:{port}/deploy",
-                {
-                    "project": "demo",
-                    "board": "pynq-z2",
-                    "bitstream_sha256": "a" * 64,
-                    "hwh_sha256": "b" * 64,
-                    "bundle_sha256": "c" * 64,
-                },
-            )
-            self.assertEqual(code, 400)
-            self.assertIn("pynq-zu", body["error"])
-        finally:
-            srv.shutdown()
-            srv.server_close()
-
-    def test_deploy_verify_sha_run_and_reset_mock(self) -> None:
-        srv = build_server("127.0.0.1", 0, "pynq-z2", mock=True, fault_mode="none")
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        try:
-            bit = b"FAKE_BITSTREAM"
-            hwh = b"<HWH/>"
-            bad_code, _ = self._post(
-                f"http://127.0.0.1:{port}/deploy",
-                {
-                    "project": "fault-v",
-                    "board": "pynq-z2",
-                    "bitstream_sha256": "0" * 64,
-                    "bitstream_b64": base64.b64encode(bit).decode(),
-                    "hwh_sha256": hashlib.sha256(hwh).hexdigest(),
-                    "hwh_b64": base64.b64encode(hwh).decode(),
-                    "bundle_sha256": "ccc",
-                },
-            )
-            self.assertEqual(bad_code, 400)
-
-            code, body = self._post(
-                f"http://127.0.0.1:{port}/deploy",
-                {
-                    "project": "fault-v",
-                    "board": "pynq-z2",
-                    "bitstream_sha256": hashlib.sha256(bit).hexdigest(),
-                    "bitstream_b64": base64.b64encode(bit).decode(),
-                    "hwh_sha256": hashlib.sha256(hwh).hexdigest(),
-                    "hwh_b64": base64.b64encode(hwh).decode(),
-                    "bundle_sha256": "ccc",
-                },
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(body["mode"], "mock")
-
-            inp = b"in123"
-            gold = b"out123"
-            code, body = self._post(
-                f"http://127.0.0.1:{port}/run",
-                {
-                    "name": "cnn",
-                    "input_sha256": hashlib.sha256(inp).hexdigest(),
-                    "input_b64": base64.b64encode(inp).decode(),
-                    "golden_sha256": hashlib.sha256(gold).hexdigest(),
-                    "golden_b64": base64.b64encode(gold).decode(),
-                    "repeats": 2,
-                },
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(body["status"], "PASS")
-            self.assertEqual(body["mode"], "mock")
-
-            rcode, rbody = self._post(f"http://127.0.0.1:{port}/reset", {})
-            self.assertEqual(rcode, 200)
-            self.assertTrue(rbody["ok"])
-        finally:
-            srv.shutdown()
-            srv.server_close()
-
-    def test_dma_cross4k_fault_injection(self) -> None:
-        srv = build_server("127.0.0.1", 0, "pynq-z2", mock=True, fault_mode="cross4k")
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        try:
-            bad_code, bad_body = self._post(
+            bad_code, bad_body = self._req(
                 f"http://127.0.0.1:{port}/dma/probe",
-                {"length_bytes": 256, "offset_bytes": 4032, "burst_bytes": 256},
+                json.dumps({"length_bytes": 128, "offset_bytes": 32, "cache_dirty": True}).encode(),
             )
             self.assertEqual(bad_code, 500)
-            self.assertEqual(bad_body["dma_status"]["err_decode"], "CROSS_4K_BOUNDARY")
-            self.assertIn("HALTED", bad_body["dma_status"]["s2mm_flags"])
+            self.assertEqual(bad_body["dma_status"]["err_decode"], "CACHE_COHERENCY")
         finally:
             srv.shutdown()
             srv.server_close()

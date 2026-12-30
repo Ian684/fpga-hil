@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use fpga_hil::base64;
 use fpga_hil::config::{default_template, normalize_board, HilConfig};
 use fpga_hil::fuzzer;
 use fpga_hil::history::{self, RunRecord};
@@ -27,6 +26,7 @@ fn main() -> ExitCode {
         "pack" => cmd_pack(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "fuzz-dma" => cmd_fuzz_dma(&args[1..]),
+        "bisect" => cmd_bisect(&args[1..]),
         "reset" => cmd_reset(&args[1..]),
         "history" => cmd_history(&args[1..]),
         "report" => cmd_report(&args[1..]),
@@ -41,20 +41,26 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "fpga-hil v0.2.0 — Local-first FPGA HIL runner, DMA hang fuzzer & regression tracker
+        "fpga-hil v0.5.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
 
 Usage:
   fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
   fpga-hil pack     [--config fpga-hil.toml] [--out fpga-hil-bundle.json] [--format text|json]
-  fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--sta STA.json] [--util UTIL.json] [--no-history] [--format text|json]
-  fpga-hil fuzz-dma [--host HOST:PORT] [--cases N] [--timeout-ms MS] [--repro-out repro_dma_hang.py] [--format text|json]
-  fpga-hil reset    [--host HOST:PORT] [--timeout-ms MS]
+  fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--token TOK] [--chunk-kb KB]
+                    [--sta STA.json] [--util UTIL.json] [--power PWR.json] [--no-history] [--format text|json]
+  fpga-hil fuzz-dma [--host HOST:PORT] [--board pynq-z2|pynq-zu] [--cases N] [--timeout-ms MS]
+                    [--ila ILA.json] [--token TOK] [--repro-out repro_dma_hang.py] [--format text|json]
+  fpga-hil bisect   [--file fpga-hil-history.jsonl] [--board pynq-z2|pynq-zu] [--threshold-pct 5.0] [--format text|json]
+  fpga-hil reset    [--host HOST:PORT] [--token TOK] [--timeout-ms MS]
   fpga-hil history  [--file fpga-hil-history.jsonl] [--format text|json]
   fpga-hil report   [--file fpga-hil-history.jsonl] [--out fpga-hil-report.html] [--threshold-pct 5.0]
 
+Environment:
+  FPGA_HIL_TOKEN    Optional Bearer token sent to fpga-hild when --token is omitted.
+
 Exit codes:
   0  PASS / success
-  1  FAIL (test mismatch, DMA hang/fault, or latency regression)
+  1  FAIL (test mismatch, DMA fault, regression, or bisect found culprit)
   2  Configuration, I/O, or usage error"
     );
 }
@@ -72,6 +78,10 @@ fn arg_val(args: &[String], flag: &str) -> Option<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+fn resolve_token(args: &[String]) -> Option<String> {
+    arg_val(args, "--token").or_else(|| env::var("FPGA_HIL_TOKEN").ok()).filter(|s| !s.is_empty())
 }
 
 fn cmd_init(args: &[String]) -> i32 {
@@ -93,7 +103,7 @@ fn cmd_init(args: &[String]) -> i32 {
         eprintln!("error: failed to write '{}': {e}", out.display());
         return 2;
     }
-    println!("Initialized {}", out.display());
+    println!("Initialized {} (board={board})", out.display());
     0
 }
 
@@ -120,14 +130,14 @@ fn cmd_pack(args: &[String]) -> i32 {
         eprintln!("error: {e}");
         return 2;
     }
-
     if fmt == "json" {
         println!("{}", manifest.to_json().to_json_pretty());
     } else {
         println!(
-            "Packed {} files -> {} (bundle_sha256: {})",
+            "Packed {} files -> {} (board={}, bundle_sha256={})",
             manifest.files.len(),
             out_path.display(),
+            manifest.board,
             &manifest.bundle_sha256[..16]
         );
     }
@@ -136,10 +146,11 @@ fn cmd_pack(args: &[String]) -> i32 {
 
 fn cmd_reset(args: &[String]) -> i32 {
     let host = arg_val(args, "--host").unwrap_or_else(|| "127.0.0.1:8765".into());
+    let token = resolve_token(args);
     let timeout_ms = arg_val(args, "--timeout-ms")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(5000);
-    match http::post_json(&host, "/reset", "{}", Duration::from_millis(timeout_ms)) {
+    match http::post_json(&host, "/reset", "{}", token.as_deref(), Duration::from_millis(timeout_ms)) {
         Ok((200, body)) => {
             println!("Board reset OK: {body}");
             0
@@ -159,6 +170,11 @@ fn cmd_run(args: &[String]) -> i32 {
     let cfg_path = PathBuf::from(arg_val(args, "--config").unwrap_or_else(|| "fpga-hil.toml".into()));
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
     let no_history = has_flag(args, "--no-history");
+    let token = resolve_token(args);
+    let chunk_size = arg_val(args, "--chunk-kb")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1024)
+        .saturating_mul(1024);
 
     let cfg = match HilConfig::load(&cfg_path) {
         Ok(c) => c,
@@ -170,22 +186,22 @@ fn cmd_run(args: &[String]) -> i32 {
     let host = arg_val(args, "--host").unwrap_or_else(|| cfg.host.clone());
 
     let mut ppa = PpaMetrics::default();
-    if let Some(sta_path) = arg_val(args, "--sta") {
-        match PpaMetrics::load_sta(Path::new(&sta_path)) {
+    if let Some(p) = arg_val(args, "--sta") {
+        match PpaMetrics::load_sta(Path::new(&p)) {
             Ok(m) => ppa.merge(&m),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return 2;
-            }
+            Err(e) => { eprintln!("error: {e}"); return 2; }
         }
     }
-    if let Some(util_path) = arg_val(args, "--util") {
-        match PpaMetrics::load_util(Path::new(&util_path)) {
+    if let Some(p) = arg_val(args, "--util") {
+        match PpaMetrics::load_util(Path::new(&p)) {
             Ok(m) => ppa.merge(&m),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return 2;
-            }
+            Err(e) => { eprintln!("error: {e}"); return 2; }
+        }
+    }
+    if let Some(p) = arg_val(args, "--power") {
+        match PpaMetrics::load_power(Path::new(&p)) {
+            Ok(m) => ppa.merge(&m),
+            Err(e) => { eprintln!("error: {e}"); return 2; }
         }
     }
 
@@ -201,36 +217,37 @@ fn cmd_run(args: &[String]) -> i32 {
     let hwh_path = HilConfig::resolve_path(&cfg_path, &cfg.hwh);
     let bit_bytes = match fs::read(&bit_path) {
         Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: failed to read bitstream '{}': {e}", bit_path.display());
-            return 2;
-        }
+        Err(e) => { eprintln!("error: failed to read bitstream '{}': {e}", bit_path.display()); return 2; }
     };
     let hwh_bytes = match fs::read(&hwh_path) {
         Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: failed to read hwh '{}': {e}", hwh_path.display());
-            return 2;
-        }
+        Err(e) => { eprintln!("error: failed to read hwh '{}': {e}", hwh_path.display()); return 2; }
     };
-
     let bit_sha = sha256_hex(&bit_bytes);
     let hwh_sha = sha256_hex(&hwh_bytes);
     let timeout = Duration::from_millis(cfg.timeout_ms);
+
+    // Stream binary artifacts in chunks before triggering /deploy
+    if let Err(e) = http::upload_chunked(&host, "design.bit", &bit_bytes, &bit_sha, chunk_size, token.as_deref(), timeout) {
+        eprintln!("error: {e}");
+        return 2;
+    }
+    if let Err(e) = http::upload_chunked(&host, "design.hwh", &hwh_bytes, &hwh_sha, chunk_size, token.as_deref(), timeout) {
+        eprintln!("error: {e}");
+        return 2;
+    }
 
     let deploy_body = json::obj(vec![
         ("project", Json::String(cfg.project.clone())),
         ("board", Json::String(cfg.board.clone())),
         ("bitstream_sha256", Json::String(bit_sha)),
-        ("bitstream_b64", Json::String(base64::encode(&bit_bytes))),
         ("hwh_sha256", Json::String(hwh_sha)),
-        ("hwh_b64", Json::String(base64::encode(&hwh_bytes))),
         ("bundle_sha256", Json::String(manifest.bundle_sha256.clone())),
         ("clock_mhz", Json::Number(cfg.clock_mhz)),
     ])
     .to_json_compact();
 
-    let (dep_status, dep_resp) = match http::post_json(&host, "/deploy", &deploy_body, timeout) {
+    let (dep_status, dep_resp) = match http::post_json(&host, "/deploy", &deploy_body, token.as_deref(), timeout) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("error: deploy failed against '{host}': {e}");
@@ -238,7 +255,7 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     };
     if dep_status != 200 {
-        eprintln!("error: board rejected deploy (HTTP {dep_status}): {dep_resp}");
+        eprintln!("error: daemon rejected deploy (HTTP {dep_status}): {dep_resp}");
         return 1;
     }
     let daemon_mode = json::parse(&dep_resp)
@@ -257,32 +274,37 @@ fn cmd_run(args: &[String]) -> i32 {
         let gold_path = HilConfig::resolve_path(&cfg_path, &t.golden);
         let in_bytes = match fs::read(&in_path) {
             Ok(b) => b,
-            Err(e) => {
-                eprintln!("error: failed to read input '{}': {e}", in_path.display());
-                return 2;
-            }
+            Err(e) => { eprintln!("error: failed to read input '{}': {e}", in_path.display()); return 2; }
         };
         let gold_bytes = match fs::read(&gold_path) {
             Ok(b) => b,
-            Err(e) => {
-                eprintln!("error: failed to read golden '{}': {e}", gold_path.display());
-                return 2;
-            }
+            Err(e) => { eprintln!("error: failed to read golden '{}': {e}", gold_path.display()); return 2; }
         };
+        let in_sha = sha256_hex(&in_bytes);
+        let gold_sha = sha256_hex(&gold_bytes);
+        let in_name = format!("in_{}.bin", t.name);
+        let gold_name = format!("gold_{}.bin", t.name);
+        if let Err(e) = http::upload_chunked(&host, &in_name, &in_bytes, &in_sha, chunk_size, token.as_deref(), timeout) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        if let Err(e) = http::upload_chunked(&host, &gold_name, &gold_bytes, &gold_sha, chunk_size, token.as_deref(), timeout) {
+            eprintln!("error: {e}");
+            return 2;
+        }
 
         let req_body = json::obj(vec![
             ("name", Json::String(t.name.clone())),
-            ("input_sha256", Json::String(sha256_hex(&in_bytes))),
+            ("input_name", Json::String(in_name)),
+            ("input_sha256", Json::String(in_sha)),
             ("input_bytes", Json::Number(in_bytes.len() as f64)),
-            ("input_b64", Json::String(base64::encode(&in_bytes))),
-            ("golden_sha256", Json::String(sha256_hex(&gold_bytes))),
-            ("golden_b64", Json::String(base64::encode(&gold_bytes))),
+            ("golden_name", Json::String(gold_name)),
+            ("golden_sha256", Json::String(gold_sha)),
             ("repeats", Json::Number(t.repeats as f64)),
         ])
         .to_json_compact();
 
-        let t_timeout = Duration::from_millis(t.timeout_ms);
-        let (status, resp_body) = match http::post_json(&host, "/run", &req_body, t_timeout) {
+        let (status, resp_body) = match http::post_json(&host, "/run", &req_body, token.as_deref(), Duration::from_millis(t.timeout_ms)) {
             Ok(v) => v,
             Err(e) => {
                 failed_tests += 1;
@@ -301,25 +323,18 @@ fn cmd_run(args: &[String]) -> i32 {
                 results_json.push(json::obj(vec![
                     ("name", Json::String(t.name.clone())),
                     ("status", Json::String("FAIL".into())),
-                    ("reason", Json::String(format!("invalid JSON from board: {e}"))),
+                    ("reason", Json::String(format!("invalid JSON from daemon: {e}"))),
                 ]));
                 continue;
             }
         };
-        let ok = status == 200
-            && parsed.get("status").and_then(|v| v.as_str()) == Some("PASS");
+        let ok = status == 200 && parsed.get("status").and_then(|v| v.as_str()) == Some("PASS");
         let avg_ms = parsed.get("avg_latency_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let max_ms = parsed.get("max_latency_ms").and_then(|v| v.as_f64()).unwrap_or(avg_ms);
         let temp_c = parsed.get("temp_c").and_then(|v| v.as_f64()).unwrap_or(0.0);
         all_latencies.push((avg_ms, max_ms));
-        if temp_c > max_temp {
-            max_temp = temp_c;
-        }
-        if ok {
-            passed_tests += 1;
-        } else {
-            failed_tests += 1;
-        }
+        if temp_c > max_temp { max_temp = temp_c; }
+        if ok { passed_tests += 1; } else { failed_tests += 1; }
         results_json.push(parsed);
     }
 
@@ -331,13 +346,12 @@ fn cmd_run(args: &[String]) -> i32 {
     let max_latency_ms = all_latencies.iter().map(|x| x.1).fold(0.0f64, f64::max);
     let total_tests = passed_tests + failed_tests;
     let overall_status = if failed_tests == 0 { "PASS" } else { "FAIL" };
-    // Never claim hardware verification unless the daemon actually ran in live `pynq` mode and passed.
     let hw_verified = daemon_mode == "pynq" && failed_tests == 0;
 
     let hist_path = HilConfig::resolve_path(&cfg_path, &cfg.history_file);
     let prev_baseline = history::load(&hist_path)
         .ok()
-        .and_then(|rs| rs.into_iter().find(|r| r.status == "PASS"));
+        .and_then(|rs| rs.into_iter().find(|r| r.board == cfg.board && r.status == "PASS"));
 
     let rec = RunRecord {
         timestamp_utc: history::now_unix_secs(),
@@ -382,20 +396,16 @@ fn cmd_run(args: &[String]) -> i32 {
             ("max_latency_ms", Json::Number((max_latency_ms * 1000.0).round() / 1000.0)),
             ("temp_c", Json::Number((max_temp * 10.0).round() / 10.0)),
             ("ppa", ppa.to_json()),
-            (
-                "regression_pct",
-                regression_pct.map(Json::Number).unwrap_or(Json::Null),
-            ),
+            ("regression_pct", regression_pct.map(Json::Number).unwrap_or(Json::Null)),
             ("results", Json::Array(results_json)),
         ]);
         println!("{}", out.to_json_pretty());
     } else {
-        let mode_tag = if hw_verified { "pynq-hw VERIFIED" } else { &daemon_mode };
         println!(
             "fpga-hil RUN [{} | {} | {}] — {} ({}/{} passed) | avg={:.3}ms max={:.3}ms | temp={:.1}C | sha={}",
             cfg.project,
             cfg.board,
-            mode_tag,
+            daemon_mode,
             overall_status,
             passed_tests,
             total_tests,
@@ -404,15 +414,17 @@ fn cmd_run(args: &[String]) -> i32 {
             max_temp,
             &manifest.bundle_sha256[..12]
         );
-        if ppa.wns_ns.is_some() || ppa.lut.is_some() {
+        if ppa.wns_ns.is_some() || ppa.lut.is_some() || ppa.power_mw.is_some() {
             println!(
-                "  PPA         : WNS={} ns | Fmax={} MHz | LUT={} | FF={} | BRAM={} | DSP={}",
+                "  PPA         : WNS={} ns | TNS={} ns | Fmax={} MHz | LUT={} | FF={} | BRAM={} | DSP={} | Power={} mW",
                 ppa.wns_ns.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into()),
+                ppa.tns_ns.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into()),
                 ppa.fmax_mhz.map(|v| format!("{v:.1}")).unwrap_or_else(|| "—".into()),
                 ppa.lut.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
                 ppa.ff.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
                 ppa.bram.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
                 ppa.dsp.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                ppa.power_mw.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()),
             );
         }
         if let Some(pct) = regression_pct {
@@ -423,59 +435,110 @@ fn cmd_run(args: &[String]) -> i32 {
         }
     }
 
-    if failed_tests > 0 || regression_pct.is_some() {
-        1
-    } else {
-        0
-    }
+    if failed_tests > 0 || regression_pct.is_some() { 1 } else { 0 }
 }
 
 fn cmd_fuzz_dma(args: &[String]) -> i32 {
     let host = arg_val(args, "--host").unwrap_or_else(|| "127.0.0.1:8765".into());
-    let cases = arg_val(args, "--cases")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(8);
-    let timeout_ms = arg_val(args, "--timeout-ms")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(3000);
+    let raw_board = arg_val(args, "--board").unwrap_or_else(|| "pynq-z2".into());
+    let board = match normalize_board(&raw_board) {
+        Ok(b) => b,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    let cases = arg_val(args, "--cases").and_then(|s| s.parse::<usize>().ok()).unwrap_or(9);
+    let timeout_ms = arg_val(args, "--timeout-ms").and_then(|s| s.parse::<u64>().ok()).unwrap_or(3000);
     let repro_out = PathBuf::from(arg_val(args, "--repro-out").unwrap_or_else(|| "repro_dma_hang.py".into()));
+    let ila_buf = arg_val(args, "--ila").map(PathBuf::from);
+    let token = resolve_token(args);
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
 
-    let outcome = match fuzzer::run_fuzzer(&host, cases, Duration::from_millis(timeout_ms), Some(&repro_out)) {
+    let outcome = match fuzzer::run_fuzzer(
+        &host,
+        &board,
+        cases,
+        token.as_deref(),
+        Duration::from_millis(timeout_ms),
+        Some(&repro_out),
+        ila_buf.as_deref(),
+    ) {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 2;
-        }
+        Err(e) => { eprintln!("error: {e}"); return 2; }
     };
 
     if fmt == "json" {
         println!("{}", outcome.to_json().to_json_pretty());
     } else if outcome.failures == 0 {
         println!(
-            "fpga-hil fuzz-dma [{}] — PASS ({}/{} DMA boundary cases passed)",
-            host, outcome.passed, outcome.total_cases
+            "fpga-hil fuzz-dma [{} | {}] — PASS ({}/{} DMA boundary cases passed)",
+            host, board, outcome.passed, outcome.total_cases
         );
     } else {
         println!(
-            "fpga-hil fuzz-dma [{}] — FAIL ({} failed / {} total)",
-            host, outcome.failures, outcome.total_cases
+            "fpga-hil fuzz-dma [{} | {}] — FAIL ({} failed / {} total)",
+            host, board, outcome.failures, outcome.total_cases
         );
         if let Some(reason) = &outcome.first_reason {
             println!("  first fault : {reason}");
         }
         if let Some(min) = &outcome.minimized {
             println!(
-                "  minimized   : len={} offset={} burst={} stall={} tlast_gap={} reset={}",
-                min.length_bytes, min.offset_bytes, min.burst_bytes, min.stall_cycles, min.tlast_gap, min.reset_between
+                "  minimized   : len={} offset={} burst={} stall={} tlast_gap={} cache_dirty={} reset={}",
+                min.length_bytes, min.offset_bytes, min.burst_bytes, min.stall_cycles, min.tlast_gap, min.cache_dirty, min.reset_between
             );
+        }
+        if let Some(ila) = &outcome.ila_correlation {
+            println!("  ila digest  : {}", ila.to_json_compact());
         }
         if let Some(script) = &outcome.repro_script {
             println!("  repro script: {script}");
         }
     }
-
     if outcome.failures == 0 { 0 } else { 1 }
+}
+
+fn cmd_bisect(args: &[String]) -> i32 {
+    let path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
+    let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
+    let threshold = arg_val(args, "--threshold-pct").and_then(|s| s.parse::<f64>().ok()).unwrap_or(5.0);
+    let board_filter = match arg_val(args, "--board") {
+        Some(raw) => match normalize_board(&raw) {
+            Ok(b) => Some(b),
+            Err(e) => { eprintln!("error: {e}"); return 2; }
+        },
+        None => None,
+    };
+
+    let records = match history::load(&path) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("error: {e}"); return 2; }
+    };
+    match history::bisect_first_bad(&records, threshold, board_filter.as_deref()) {
+        None => {
+            if fmt == "json" {
+                println!("{}", json::obj(vec![("status", Json::String("CLEAN".into()))]).to_json_pretty());
+            } else {
+                println!("bisect: no failing or regressed run found.");
+            }
+            0
+        }
+        Some(b) => {
+            if fmt == "json" {
+                println!("{}", json::obj(vec![
+                    ("status", Json::String("FOUND".into())),
+                    ("index", Json::Number(b.index as f64)),
+                    ("steps", Json::Number(b.steps as f64)),
+                    ("reason", Json::String(b.reason)),
+                    ("culprit", b.culprit.to_json()),
+                ]).to_json_pretty());
+            } else {
+                println!(
+                    "bisect: first bad run at index #{} ({} steps) — commit={} board={} reason={}",
+                    b.index, b.steps, b.culprit.git_commit, b.culprit.board, b.reason
+                );
+            }
+            1
+        }
+    }
 }
 
 fn cmd_history(args: &[String]) -> i32 {
@@ -483,25 +546,21 @@ fn cmd_history(args: &[String]) -> i32 {
     let fmt = arg_val(args, "--format").unwrap_or_else(|| "text".into());
     let records = match history::load(&path) {
         Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 2;
-        }
+        Err(e) => { eprintln!("error: {e}"); return 2; }
     };
     if fmt == "json" {
-        let arr = records.iter().map(|r| r.to_json()).collect();
-        println!("{}", Json::Array(arr).to_json_pretty());
+        println!("{}", Json::Array(records.iter().map(|r| r.to_json()).collect()).to_json_pretty());
     } else if records.is_empty() {
         println!("No history records in '{}'.", path.display());
     } else {
-        println!("{:<10} {:<8} {:<6} {:<6} {:>9} {:>7} {:>7} {:>6}", "COMMIT", "BOARD", "MODE", "STATUS", "AVG_MS", "TEMP", "WNS", "LUT");
+        println!("{:<10} {:<8} {:<6} {:<6} {:>9} {:>7} {:>7} {:>6} {:>7}", "COMMIT", "BOARD", "MODE", "STATUS", "AVG_MS", "TEMP", "WNS", "LUT", "PWR_MW");
         for r in &records {
-            let mode = if r.hw_verified { "pynq*" } else { &r.mode };
             let wns = r.ppa.wns_ns.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into());
             let lut = r.ppa.lut.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
+            let pwr = r.ppa.power_mw.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into());
             println!(
-                "{:<10} {:<8} {:<6} {:<6} {:>9.3} {:>6.1}C {:>7} {:>6}",
-                r.git_commit, r.board, mode, r.status, r.avg_latency_ms, r.temp_c, wns, lut
+                "{:<10} {:<8} {:<6} {:<6} {:>9.3} {:>6.1}C {:>7} {:>6} {:>7}",
+                r.git_commit, r.board, r.mode, r.status, r.avg_latency_ms, r.temp_c, wns, lut, pwr
             );
         }
     }
@@ -511,20 +570,15 @@ fn cmd_history(args: &[String]) -> i32 {
 fn cmd_report(args: &[String]) -> i32 {
     let hist_path = PathBuf::from(arg_val(args, "--file").unwrap_or_else(|| "fpga-hil-history.jsonl".into()));
     let out_path = PathBuf::from(arg_val(args, "--out").unwrap_or_else(|| "fpga-hil-report.html".into()));
-    let threshold = arg_val(args, "--threshold-pct")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(5.0);
+    let threshold = arg_val(args, "--threshold-pct").and_then(|s| s.parse::<f64>().ok()).unwrap_or(5.0);
     let records = match history::load(&hist_path) {
         Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 2;
-        }
+        Err(e) => { eprintln!("error: {e}"); return 2; }
     };
     if let Err(e) = report::write_html_report(Path::new(&out_path), &records, threshold) {
         eprintln!("error: {e}");
         return 2;
     }
-    println!("Wrote HTML report ({} runs) -> {}", records.len(), out_path.display());
+    println!("Wrote HTML dashboard ({} runs) -> {}", records.len(), out_path.display());
     0
 }

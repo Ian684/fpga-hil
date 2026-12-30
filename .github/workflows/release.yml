@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Package binary
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/fpga-hil${{ matrix.ext }}"
+          OUT="fpga-hil-${{ github.ref_name }}-${{ matrix.target }}${{ matrix.ext }}"
+          cp "$BIN" "$OUT"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$OUT" > "$OUT.sha256"
+          else
+            shasum -a 256 "$OUT" > "$OUT.sha256"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            fpga-hil-${{ github.ref_name }}-${{ matrix.target }}${{ matrix.ext }}
+            fpga-hil-${{ github.ref_name }}-${{ matrix.target }}${{ matrix.ext }}.sha256

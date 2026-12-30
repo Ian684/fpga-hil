@@ -1,14 +1,11 @@
 # fpga-hil
 
-Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA hang fuzzer with minimal counterexample reduction, and Git-linked regression tracker.
-
-- **Single-binary Rust CLI** (`std` only — zero external crates: pure-Rust FIPS 180-4 SHA-256, base64, TOML parser, HTTP/1.1 client, JSON engine, `sta-digest`/`util-budget` PPA parser, and HTML report generator).
-- **Zero-dependency Python board daemon** (`agent/fpga_hild.py`) with base64 file staging, SHA-256 verification, AXI DMA `DMASR` bit decoding, byte-level golden mismatch reporting, Linux XADC temperature reading, `/reset` endpoint, `--mock` simulation, `--fault-mode` injection, and a `pynq.Overlay` staging interface (`HTTP 501` until an accelerator-specific DMA hook is wired).
-- **Reproducible run ledger**: every run records `mode`, `bundle_sha256`, latency, temperature, and optional PPA metrics in JSONL history (`schema_version: "1.0"`).
+Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA boundary fuzzer with minimal counterexample reduction, and Git-linked regression dashboard for **PYNQ-Z2** and **PYNQ-ZU**.
 
 [![CI](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml/badge.svg)](https://github.com/Ian684/fpga-hil/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Rust std only](https://img.shields.io/badge/rust-zero%20deps-orange)
+![Targets: Z2 & ZU](https://img.shields.io/badge/targets-pynq--z2%20%7C%20pynq--zu-38bdf8)
 
 ## Supported Boards
 
@@ -17,50 +14,57 @@ Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA
 | `pynq-z2` | `z2` | Zynq-7000 (`xc7z020clg400-1`) | 50 MHz | 32-bit | XADC |
 | `pynq-zu` | `zu` | Zynq UltraScale+ (`xczu5eg-sfvc784-1-e`) | 100 MHz | 64-bit | AMS / SysMon |
 
+## Highlights
+
+- **Single-binary zero-dependency Rust CLI** (`std` only): FIPS 180-4 SHA-256, chunked binary HTTP uploader, optional Bearer auth (`--token` / `FPGA_HIL_TOKEN`), TOML config parser, JSON engine, PPA importer, bisect engine, and interactive SVG dashboard generator.
+- **Zero-dependency Python daemon** (`agent/fpga_hild.py` + `agent/adapters/pynq_dma.py`): chunked `/upload` with SHA-256 verification, 4 KiB transfer splitter, `DMASR` bit decoder, byte-level golden diff, Linux IIO temperature reading (`xadc` / `ams-sysmon`), `/reset`, `systemd` unit, `--mock` mode, and synthetic `--fault-mode cross4k|tlast|cache` injection.
+- **Board-aware AXI DMA fuzzer + counterexample shrinker**: shrinks failing transfers to the smallest trigger and emits a standalone runnable Python reproducer (`repro_dma_hang.py`), with optional `ila-digest` correlation (`--ila`).
+- **`fpga-flow` PPA integration & `bisect`**: merges `sta-digest` (`WNS`/`TNS`/`Fmax`), `util-budget` (`LUT`/`FF`/`BRAM`/`DSP`), and `pwr-budget` (`mW`) reports into the JSONL ledger, binary-searches the first bad commit, and renders a filterable dark-mode HTML dashboard with inline SVG trend charts.
+
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `fpga-hil init` | Generate a starter `fpga-hil.toml` project config |
+| `fpga-hil init` | Generate a starter `fpga-hil.toml` for `pynq-z2` or `pynq-zu` |
 | `fpga-hil pack` | Hash `.bit`, `.hwh`, inputs, and golden vectors into an immutable SHA-256 bundle manifest |
-| `fpga-hil run` | Transfer bundle bytes to board daemon, verify SHA-256 on board, execute HIL tests, merge optional `--sta` / `--util` PPA reports, check latency regression, append JSONL history |
-| `fpga-hil fuzz-dma` | Probe AXI DMA boundaries (unaligned, 4KB crossing, stalls, TLAST), shrink failing case, and emit a runnable Python repro script |
-| `fpga-hil reset` | Trigger soft reset / overlay reload on the board daemon |
-| `fpga-hil history` | Inspect recorded HIL runs across Git commits (mode, latency, temp, WNS, LUT) |
-| `fpga-hil report` | Render a self-contained dark-mode HTML regression report |
+| `fpga-hil run` | Chunk-upload artifacts, verify SHA-256, run tests, merge `--sta`/`--util`/`--power`, detect latency regression, append JSONL history |
+| `fpga-hil fuzz-dma` | Run Z2/ZU AXI DMA boundary probes, shrink failing case, attach optional `--ila` digest, emit `repro_dma_hang.py` |
+| `fpga-hil bisect` | Binary-search `fpga-hil-history.jsonl` for the first `FAIL`, `WNS < 0`, or latency regression |
+| `fpga-hil reset` | Trigger soft reset / overlay reload on `fpga-hild` |
+| `fpga-hil history` | Print recorded runs across Git commits |
+| `fpga-hil report` | Render a self-contained HTML dashboard with SVG trends and Z2 vs ZU filters |
 
-## Quick Start (Offline Mock Board)
+## Quick Start
 
 ```sh
 cargo build --release
-python3 agent/fpga_hild.py --mock --port 8765
+python3 agent/fpga_hild.py --mock --board pynq-z2 --port 8765
 ```
 
 In a second terminal:
 
 ```sh
-./target/release/fpga-hil pack --config examples/fault-v-pynq-z2/fpga-hil.toml
-./target/release/fpga-hil run  --config examples/fault-v-pynq-z2/fpga-hil.toml --host 127.0.0.1:8765
-./target/release/fpga-hil history --file examples/fault-v-pynq-z2/fpga-hil-history.jsonl
-./target/release/fpga-hil report  --file examples/fault-v-pynq-z2/fpga-hil-history.jsonl --out fpga-hil-report.html
+./target/release/fpga-hil pack   --config examples/fault-v-pynq-z2/fpga-hil.toml
+./target/release/fpga-hil run    --config examples/fault-v-pynq-z2/fpga-hil.toml --host 127.0.0.1:8765
+./target/release/fpga-hil bisect --file   examples/fault-v-pynq-z2/fpga-hil-history.jsonl --board pynq-z2
+./target/release/fpga-hil report --file   examples/fault-v-pynq-z2/fpga-hil-history.jsonl --out fpga-hil-report.html
 ```
 
-Optional PPA integration from `fpga-flow`:
+Swap in `examples/pynq-zu/fpga-hil.toml` with `--board pynq-zu` to exercise the 64-bit ZU profile.
+
+### Demo: AXI DMA Fuzzer & Minimal Counterexample
 
 ```sh
-./target/release/fpga-hil run --config fpga-hil.toml --sta sta_report.json --util util_report.json
+python3 agent/fpga_hild.py --mock --board pynq-zu --fault-mode cross4k --port 8766
+./target/release/fpga-hil fuzz-dma --host 127.0.0.1:8766 --board pynq-zu --repro-out repro_dma_hang.py
 ```
 
-### Demo: AXI DMA 4KB-Crossing Fault & Minimal Repro
+`fpga-hil` isolates the fault, shrinks `len=256, offset=4032` down to **`len=65, offset=4032`** (1 byte past the 4 KiB boundary), and writes a standalone runnable `repro_dma_hang.py`.
 
-```sh
-python3 agent/fpga_hild.py --mock --fault-mode cross4k --port 8766
-./target/release/fpga-hil fuzz-dma --host 127.0.0.1:8766 --repro-out repro_dma_hang.py
-```
+## Documentation & Tests
 
-`fpga-hil` catches the fault, shrinks `len=256, offset=4032` down to **`len=65, offset=4032`** (1 byte past the 4096 boundary), and writes a standalone runnable `repro_dma_hang.py`.
-
-## Tests
+- [Architecture & wire protocol](docs/ARCHITECTURE.md)
+- [Systemd unit for `fpga-hild`](agent/systemd/fpga-hild.service)
 
 ```sh
 cargo test

@@ -1,4 +1,4 @@
-//! Append-only JSONL HIL history ledger and regression detector.
+//! Append-only JSONL HIL history ledger, regression detector, and bisect finder.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -56,11 +56,13 @@ impl RunRecord {
         let ppa = match j.get("ppa") {
             Some(p) => PpaMetrics {
                 wns_ns: p.get("wns_ns").and_then(|v| v.as_f64()),
+                tns_ns: p.get("tns_ns").and_then(|v| v.as_f64()),
                 fmax_mhz: p.get("fmax_mhz").and_then(|v| v.as_f64()),
                 lut: p.get("lut").and_then(|v| v.as_u64()),
                 ff: p.get("ff").and_then(|v| v.as_u64()),
                 bram: p.get("bram").and_then(|v| v.as_u64()),
                 dsp: p.get("dsp").and_then(|v| v.as_u64()),
+                power_mw: p.get("power_mw").and_then(|v| v.as_f64()),
             },
             None => PpaMetrics::default(),
         };
@@ -134,7 +136,6 @@ pub fn load(path: &Path) -> Result<Vec<RunRecord>, String> {
     Ok(out)
 }
 
-/// Returns `Some(pct_change)` when latest average latency exceeds baseline by more than `threshold_pct`.
 pub fn detect_latency_regression(
     baseline: &RunRecord,
     latest: &RunRecord,
@@ -151,34 +152,121 @@ pub fn detect_latency_regression(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct BisectResult {
+    pub index: usize,
+    pub steps: usize,
+    pub reason: String,
+    pub culprit: RunRecord,
+}
+
+/// Binary-search a chronological slice of records (for one board) to pinpoint the
+/// first run exhibiting a FAIL status, WNS violation (< 0), or latency regression.
+pub fn bisect_first_bad(
+    records: &[RunRecord],
+    max_latency_regress_pct: f64,
+    board_filter: Option<&str>,
+) -> Option<BisectResult> {
+    let scoped: Vec<&RunRecord> = records
+        .iter()
+        .filter(|r| board_filter.map(|b| r.board == b).unwrap_or(true))
+        .collect();
+    if scoped.is_empty() {
+        return None;
+    }
+    let baseline = scoped.iter().copied().find(|r| r.status == "PASS")?;
+
+    let is_bad = |r: &RunRecord| -> Option<String> {
+        if r.status != "PASS" {
+            return Some("status FAIL".into());
+        }
+        if let Some(wns) = r.ppa.wns_ns {
+            if wns < 0.0 {
+                return Some(format!("timing violation WNS={wns:.2}ns"));
+            }
+        }
+        if let Some(pct) = detect_latency_regression(baseline, r, max_latency_regress_pct) {
+            return Some(format!("latency regression +{pct:.1}%"));
+        }
+        None
+    };
+
+    if is_bad(scoped[scoped.len() - 1]).is_none() {
+        // Still scan linearly in case an earlier transient failure existed.
+        if let Some((idx, rec)) = scoped.iter().enumerate().find(|(_, r)| is_bad(r).is_some()) {
+            return Some(BisectResult {
+                index: idx,
+                steps: 1,
+                reason: is_bad(rec).unwrap_or_default(),
+                culprit: (*rec).clone(),
+            });
+        }
+        return None;
+    }
+
+    let mut lo = 0usize;
+    let mut hi = scoped.len() - 1;
+    let mut steps = 0usize;
+    while lo < hi {
+        steps += 1;
+        let mid = lo + (hi - lo) / 2;
+        if is_bad(scoped[mid]).is_some() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let culprit = scoped[lo];
+    let reason = is_bad(culprit)?;
+    Some(BisectResult {
+        index: lo,
+        steps: steps.max(1),
+        reason,
+        culprit: culprit.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mk(lat: f64) -> RunRecord {
+    fn mk(commit: &str, lat: f64, wns: Option<f64>, status: &str) -> RunRecord {
         RunRecord {
             timestamp_utc: 1,
-            git_commit: "abc1234".into(),
+            git_commit: commit.into(),
             project: "fault-v".into(),
             board: "pynq-z2".into(),
             mode: "mock".into(),
             hw_verified: false,
-            status: "PASS".into(),
+            status: status.into(),
             bundle_sha256: "00".into(),
             total_tests: 1,
-            passed_tests: 1,
-            failed_tests: 0,
+            passed_tests: u64::from(status == "PASS"),
+            failed_tests: u64::from(status != "PASS"),
             avg_latency_ms: lat,
             max_latency_ms: lat,
             temp_c: 48.0,
-            ppa: PpaMetrics::default(),
+            ppa: PpaMetrics { wns_ns: wns, ..Default::default() },
         }
     }
 
     #[test]
     fn regression_threshold_check() {
-        assert!(detect_latency_regression(&mk(10.0), &mk(10.4), 5.0).is_none());
-        let reg = detect_latency_regression(&mk(10.0), &mk(12.0), 5.0).unwrap();
+        assert!(detect_latency_regression(&mk("a", 10.0, None, "PASS"), &mk("b", 10.4, None, "PASS"), 5.0).is_none());
+        let reg = detect_latency_regression(&mk("a", 10.0, None, "PASS"), &mk("b", 12.0, None, "PASS"), 5.0).unwrap();
         assert!((reg - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bisect_pinpoints_first_bad_commit() {
+        let runs = vec![
+            mk("c1", 10.0, Some(1.5), "PASS"),
+            mk("c2", 10.1, Some(1.2), "PASS"),
+            mk("c3", 10.2, Some(-0.3), "PASS"),
+            mk("c4", 12.5, Some(-0.8), "PASS"),
+        ];
+        let b = bisect_first_bad(&runs, 5.0, Some("pynq-z2")).unwrap();
+        assert_eq!(b.culprit.git_commit, "c3");
+        assert!(b.reason.contains("WNS"));
     }
 }
