@@ -1,4 +1,3 @@
-pub mod base64;
 pub mod config;
 pub mod fuzzer;
 pub mod history;
