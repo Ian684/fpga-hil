@@ -1,0 +1,16 @@
+project = "fault-v"
+board = "pynq-z2"
+host = "127.0.0.1:8765"
+bitstream = "design.bit"
+hwh = "design.hwh"
+clock_mhz = 50.0
+timeout_ms = 5000
+history_file = "fpga-hil-history.jsonl"
+max_latency_regress_pct = 15.0
+
+[[tests]]
+name = "int8-cnn-smoke"
+input = "input.bin"
+golden = "golden.bin"
+repeats = 3
+timeout_ms = 5000

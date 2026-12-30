@@ -1,0 +1,22 @@
+name: Bug report
+description: Report a bug or reproducible HIL/DMA failure
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Command, config snippet, or generated repro_dma_hang.py.
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Rust/Python version, FPGA board (or --mock).

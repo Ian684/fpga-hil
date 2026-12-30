@@ -1,0 +1,7 @@
+/target
+__pycache__/
+*.py[cod]
+fpga-hil-bundle.json
+fpga-hil-history.jsonl
+fpga-hil-report.html
+repro_dma_hang.py

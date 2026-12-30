@@ -1,0 +1,15 @@
+[package]
+name = "fpga-hil"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local-first, zero-dependency FPGA Hardware-in-the-Loop (HIL) runner, DMA hang fuzzer, and regression tracker."
+repository = "https://github.com/Ian684/fpga-hil"
+keywords = ["fpga", "hil", "pynq", "dma", "verification"]
+categories = ["command-line-utilities", "development-tools", "embedded"]
+
+[dependencies]
+
+[[bin]]
+name = "fpga-hil"
+path = "src/main.rs"
