@@ -9,7 +9,11 @@ Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA
 ![Targets: Z2 & ZU](https://img.shields.io/badge/targets-pynq--z2%20%7C%20pynq--zu-38bdf8)
 
 <p align="center">
-  <img src="docs/images/demo-terminal.svg" alt="fpga-hil v0.5.0 CLI session (run, bisect, fuzz-dma with ILA correlation)" width="100%">
+  <img src="docs/images/demo-terminal.svg" alt="fpga-hil v0.5.1 CLI session (run, bisect, fuzz-dma with ILA correlation)" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/dashboard-preview.png" alt="fpga-hil interactive Z2 & ZU HTML regression dashboard (mock dataset)" width="100%">
 </p>
 
 ## Install

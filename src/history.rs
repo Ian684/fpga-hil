@@ -123,7 +123,7 @@ pub fn load(path: &Path) -> Result<Vec<RunRecord>, String> {
         .map_err(|e| format!("failed to read history '{}': {e}", path.display()))?;
     let mut out = Vec::new();
     for line in content.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() {
             continue;
         }

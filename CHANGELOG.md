@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.5.1] — 2026-12-30
+
+### Fixed
+- Strip leading UTF-8 BOM when reading `fpga-hil-history.jsonl` (PowerShell `Set-Content -Encoding UTF8` compatibility).
+
+### Added
+- CLI end-to-end integration test suite (`tests/cli_e2e.rs`).
+- Demo terminal SVG (`docs/images/demo-terminal.svg`) and rendered Z2/ZU dashboard screenshot (`docs/images/dashboard-preview.png`).
+- AXI DMA troubleshooting guide (`docs/DMA_TROUBLESHOOTING.md`) and `.gitattributes`.
+
 ## [v0.5.0] — 2026-12-30
 
 ### Added

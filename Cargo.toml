@@ -1,6 +1,6 @@
 [package]
 name = "fpga-hil"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 description = "Local-first, zero-dependency FPGA Hardware-in-the-Loop (HIL) runner, DMA hang fuzzer, and regression tracker."

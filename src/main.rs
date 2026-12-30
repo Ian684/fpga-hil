@@ -41,7 +41,7 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "fpga-hil v0.5.0 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
+        "fpga-hil v0.5.1 — Local-first HIL runner, DMA fuzzer & regression dashboard (PYNQ-Z2 & PYNQ-ZU)
 
 Usage:
   fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
