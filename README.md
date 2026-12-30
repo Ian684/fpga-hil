@@ -10,6 +10,13 @@ Local-first, **zero-dependency** FPGA Hardware-in-the-Loop (HIL) runner, AXI DMA
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Rust std only](https://img.shields.io/badge/rust-zero%20deps-orange)
 
+## Supported Boards
+
+| Target | Alias | Family / Part | Default Clock | DMA Addr Width | Sensor |
+| --- | --- | --- | --- | --- | --- |
+| `pynq-z2` | `z2` | Zynq-7000 (`xc7z020clg400-1`) | 50 MHz | 32-bit | XADC |
+| `pynq-zu` | `zu` | Zynq UltraScale+ (`xczu5eg-sfvc784-1-e`) | 100 MHz | 64-bit | AMS / SysMon |
+
 ## Commands
 
 | Command | Purpose |

@@ -3,6 +3,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const SUPPORTED_BOARDS: &[&str] = &["pynq-z2", "pynq-zu"];
+
+pub fn normalize_board(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "z2" | "pynq-z2" => Ok("pynq-z2".into()),
+        "zu" | "pynq-zu" => Ok("pynq-zu".into()),
+        other => Err(format!(
+            "unsupported board '{other}' (supported: pynq-z2, pynq-zu)"
+        )),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TestCase {
     pub name: String,
@@ -90,7 +102,7 @@ impl HilConfig {
             match section.as_str() {
                 "" | "project" => match key {
                     "project" | "name" => cfg.project = unquote(val)?,
-                    "board" => cfg.board = unquote(val)?,
+                    "board" => cfg.board = normalize_board(&unquote(val)?)?,
                     "host" => cfg.host = unquote(val)?,
                     "bitstream" => cfg.bitstream = unquote(val)?,
                     "hwh" => cfg.hwh = unquote(val)?,
@@ -208,5 +220,14 @@ mod tests {
         assert_eq!(cfg.board, "pynq-z2");
         assert_eq!(cfg.tests.len(), 1);
         assert_eq!(cfg.tests[0].repeats, 3);
+    }
+
+    #[test]
+    fn validates_supported_boards_only() {
+        assert_eq!(normalize_board("z2").unwrap(), "pynq-z2");
+        assert_eq!(normalize_board("pynq-z2").unwrap(), "pynq-z2");
+        assert_eq!(normalize_board("zu").unwrap(), "pynq-zu");
+        assert_eq!(normalize_board("pynq-zu").unwrap(), "pynq-zu");
+        assert!(normalize_board("kv260").is_err());
     }
 }

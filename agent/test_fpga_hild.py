@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from fpga_hild import build_server, decode_axi_dmasr, first_mismatch
+from fpga_hild import build_server, decode_axi_dmasr, first_mismatch, normalize_board
 
 
 class DaemonTests(unittest.TestCase):
@@ -31,6 +31,37 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(diff["actual_hex"], "0x78")
         self.assertIn("HALTED", decode_axi_dmasr(0x00000001))
         self.assertIn("IDLE", decode_axi_dmasr(0x00001002))
+        self.assertEqual(normalize_board("z2"), "pynq-z2")
+        self.assertEqual(normalize_board("zu"), "pynq-zu")
+        with self.assertRaises(ValueError):
+            normalize_board("kv260")
+
+    def test_zu_profile_and_board_mismatch_rejected(self) -> None:
+        srv = build_server("127.0.0.1", 0, "pynq-zu", mock=True, fault_mode="none")
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(health["board"], "pynq-zu")
+            self.assertEqual(health["profile"]["part"], "xczu5eg-sfvc784-1-e")
+
+            code, body = self._post(
+                f"http://127.0.0.1:{port}/deploy",
+                {
+                    "project": "demo",
+                    "board": "pynq-z2",
+                    "bitstream_sha256": "a" * 64,
+                    "hwh_sha256": "b" * 64,
+                    "bundle_sha256": "c" * 64,
+                },
+            )
+            self.assertEqual(code, 400)
+            self.assertIn("pynq-zu", body["error"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_deploy_verify_sha_run_and_reset_mock(self) -> None:
         srv = build_server("127.0.0.1", 0, "pynq-z2", mock=True, fault_mode="none")

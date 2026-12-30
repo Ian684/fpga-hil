@@ -2,7 +2,7 @@
 """fpga-hild: Zero-dependency board daemon for fpga-hil v0.2.0.
 
 Supports:
-- Real PYNQ-Z2 execution via `pynq.Overlay` + Linux XADC temperature read
+- PYNQ-Z2 and PYNQ-ZU profiles (`pynq-z2` / `pynq-zu`) with `pynq.Overlay` + Linux IIO temperature read
 - Offline `--mock` simulation for CI and local testing
 - Optional `--fault-mode cross4k|tlast` injection to test `fpga-hil fuzz-dma`
 - Real file staging with board-side SHA-256 verification and `/reset` watchdog
@@ -78,9 +78,37 @@ def decode_axi_dmasr(val: int) -> list[str]:
     return flags
 
 
+BOARD_PROFILES: dict[str, dict[str, Any]] = {
+    "pynq-z2": {
+        "family": "zynq-7000",
+        "part": "xc7z020clg400-1",
+        "default_clock_mhz": 50.0,
+        "dma_addr_width": 32,
+        "temp_sensor": "xadc",
+    },
+    "pynq-zu": {
+        "family": "zynq-ultrascale+",
+        "part": "xczu5eg-sfvc784-1-e",
+        "default_clock_mhz": 100.0,
+        "dma_addr_width": 64,
+        "temp_sensor": "ams-sysmon",
+    },
+}
+
+
+def normalize_board(raw: str) -> str:
+    key = raw.strip().lower()
+    if key in ("z2", "pynq-z2"):
+        return "pynq-z2"
+    if key in ("zu", "pynq-zu"):
+        return "pynq-zu"
+    raise ValueError(f"unsupported board '{raw}' (supported: pynq-z2, pynq-zu)")
+
+
 class BoardState:
     def __init__(self, board: str, mock: bool, fault_mode: str = "none", workdir: Path | None = None) -> None:
-        self.board = board
+        self.board = normalize_board(board)
+        self.profile = BOARD_PROFILES[self.board]
         self.mock = mock
         self.fault_mode = fault_mode
         self.workdir = workdir or Path(tempfile.mkdtemp(prefix="fpga-hild-"))
@@ -109,6 +137,14 @@ class BoardState:
             if not req.get(key):
                 return 400, {"ok": False, "error": f"missing required field '{key}'"}
 
+        try:
+            req_board = normalize_board(req["board"])
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+        if req_board != self.board:
+            return 400, {"ok": False, "error": f"bundle targets '{req_board}', but daemon is configured for '{self.board}'"}
+
         bit_path, err = self._verify_and_write("design.bit", req.get("bitstream_b64"), req["bitstream_sha256"])
         if err:
             return 400, {"ok": False, "error": err}
@@ -130,11 +166,12 @@ class BoardState:
 
         self.deployed = {
             "project": req["project"],
-            "board": req["board"],
+            "board": req_board,
+            "profile": self.profile,
             "bitstream_sha256": req["bitstream_sha256"],
             "hwh_sha256": req["hwh_sha256"],
             "bundle_sha256": req["bundle_sha256"],
-            "clock_mhz": req.get("clock_mhz", 50.0),
+            "clock_mhz": req.get("clock_mhz", self.profile["default_clock_mhz"]),
             "bitstream_staged": str(bit_path) if bit_path else None,
             "hwh_staged": str(hwh_path) if hwh_path else None,
             "deployed_at": time.time(),
@@ -302,6 +339,7 @@ def make_handler(state: BoardState):
                     {
                         "ok": True,
                         "board": state.board,
+                        "profile": state.profile,
                         "mode": "mock" if state.mock else "pynq",
                         "fault_mode": state.fault_mode,
                         "temp_c": read_xadc_temp_c(state.temp_c),
@@ -341,7 +379,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fpga-hild", description="Board daemon for fpga-hil v0.2.0.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--board", default="pynq-z2")
+    parser.add_argument(
+        "--board",
+        default="pynq-z2",
+        choices=("pynq-z2", "pynq-zu", "z2", "zu"),
+        help="Target board profile (supported: pynq-z2, pynq-zu)",
+    )
     parser.add_argument("--mock", action="store_true", help="Run without physical FPGA hardware")
     parser.add_argument(
         "--fault-mode",
@@ -351,10 +394,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    server = build_server(args.host, args.port, args.board, args.mock, args.fault_mode)
+    board = normalize_board(args.board)
+    server = build_server(args.host, args.port, board, args.mock, args.fault_mode)
     print(
         f"fpga-hild v0.2.0 listening on http://{args.host}:{args.port} "
-        f"(board={args.board}, mode={'mock' if args.mock else 'pynq'}, fault={args.fault_mode})",
+        f"(board={board}, mode={'mock' if args.mock else 'pynq'}, fault={args.fault_mode})",
         flush=True,
     )
     try:

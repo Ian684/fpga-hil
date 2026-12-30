@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use fpga_hil::base64;
-use fpga_hil::config::{default_template, HilConfig};
+use fpga_hil::config::{default_template, normalize_board, HilConfig};
 use fpga_hil::fuzzer;
 use fpga_hil::history::{self, RunRecord};
 use fpga_hil::http;
@@ -44,7 +44,7 @@ fn print_usage() {
         "fpga-hil v0.2.0 — Local-first FPGA HIL runner, DMA hang fuzzer & regression tracker
 
 Usage:
-  fpga-hil init     [--project NAME] [--board pynq-z2] [--out fpga-hil.toml]
+  fpga-hil init     [--project NAME] [--board pynq-z2|pynq-zu] [--out fpga-hil.toml]
   fpga-hil pack     [--config fpga-hil.toml] [--out fpga-hil-bundle.json] [--format text|json]
   fpga-hil run      [--config fpga-hil.toml] [--host HOST:PORT] [--sta STA.json] [--util UTIL.json] [--no-history] [--format text|json]
   fpga-hil fuzz-dma [--host HOST:PORT] [--cases N] [--timeout-ms MS] [--repro-out repro_dma_hang.py] [--format text|json]
@@ -76,7 +76,14 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn cmd_init(args: &[String]) -> i32 {
     let project = arg_val(args, "--project").unwrap_or_else(|| "my-fpga-accel".into());
-    let board = arg_val(args, "--board").unwrap_or_else(|| "pynq-z2".into());
+    let raw_board = arg_val(args, "--board").unwrap_or_else(|| "pynq-z2".into());
+    let board = match normalize_board(&raw_board) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
     let out = PathBuf::from(arg_val(args, "--out").unwrap_or_else(|| "fpga-hil.toml".into()));
     if out.exists() && !has_flag(args, "--force") {
         eprintln!("error: '{}' already exists (pass --force to overwrite)", out.display());
