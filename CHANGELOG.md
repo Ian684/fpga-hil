@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+- Record the 2027-01-02 PYNQ-Z2 CNN vector test and PYNQ-ZU base-overlay bring-up, including the limits of each check.
+
 ## [v0.8.0] — 2026-12-30
 
 ### Added
