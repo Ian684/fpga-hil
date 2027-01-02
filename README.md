@@ -31,6 +31,17 @@ cargo build --release
 | `pynq-z2` | `z2` | Zynq-7000 (`xc7z020clg400-1`) | 50 MHz | 32-bit | XADC |
 | `pynq-zu` | `zu` | Zynq UltraScale+ (`xczu5eg-sfvc784-1-e`) | 100 MHz | 64-bit | AMS / SysMon |
 
+## On-Board Verification
+
+Recorded on 2027-01-02. These checks used the available board-specific designs; they are not end-to-end runs of the `fpga-hil` daemon.
+
+| Board | Hardware check | Result |
+| --- | --- | --- |
+| PYNQ-Z2 (Zynq-7020) | Loaded the existing `Lab_final_bd.bit` CNN design and ran its 10 image vectors against the notebook's expected outputs. | 10/10 output pairs matched. The notebook reported 0.008848 s average using `time.process_time()` (process CPU time, not wall-clock latency). |
+| PYNQ-ZU RevB | Loaded the board-matched PYNQ base overlay (`xczu5eg`) and enumerated its three AXI DMA IPs; read their status registers. | Board/overlay bring-up verified. No DMA data transfer or project-specific accelerator test was run. |
+
+The live `fpga-hil` daemon was not running on either board, and the checked-in example `.bit`/`.hwh` files are placeholders; they were not programmed. The live `fpga-hil run` path therefore remains unverified on hardware.
+
 ## Highlights
 
 - **Single-binary zero-dependency Rust CLI** (`std` only): FIPS 180-4 SHA-256, chunked binary HTTP uploader, optional Bearer auth (`--token` / `FPGA_HIL_TOKEN`), TOML config parser, JSON engine, PPA importer, bisect engine, and interactive SVG dashboard generator.
